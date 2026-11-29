@@ -17,6 +17,19 @@ beforeSettings { settings ->
     redirect(settings.dependencyResolutionManagement.repositories)
 }
 
+// buildSrcのようにプラグインの取得先を書いていないビルドは、Plugin Portalだけを使う。PortalはCentralのartifactを
+// 本家へ転送するので、ミラーを手前に置く。1件でも足すと既定のPortalが外れるので足し直す
+settingsEvaluated { settings ->
+    def repositories = settings.pluginManagement.repositories
+    if (repositories.isEmpty()) {
+        repositories.maven {
+            name = 'CentralMirror'
+            url = mirror
+        }
+        repositories.gradlePluginPortal()
+    }
+}
+
 allprojects {
     redirect(buildscript.repositories)
     redirect(repositories)

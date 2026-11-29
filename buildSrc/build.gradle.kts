@@ -31,3 +31,9 @@ dependencies {
     // 1.16.5-forgeの開発実行で、Xaeroのクラスファイルに文字列で書かれたクラス名を書き換えるため（ForgeCoremodNames.kt）
     implementation("org.ow2.asm:asm:9.11.1")
 }
+
+// fletching-tableがkamlを版の範囲（0.+）で要求するので、解決のたびに版の一覧を各リポジトリへ取りに行く。
+// CIではPlugin Portalへの一覧の取得が断られてビルドが落ちるので、版を固定する
+configurations.configureEach {
+    resolutionStrategy.force("com.charleskorn.kaml:kaml:0.104.0")
+}
