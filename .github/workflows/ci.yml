@@ -19,12 +19,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # gradle-with-retry.shが依存をMaven Centralのミラーから取る。配布物を作るrelease.ymlでは使わない
+  GRADLE_CENTRAL_MIRROR: "true"
+
+# ランナーはubuntu-24.04に固定する。26.04にはJava 8が無く、古いForgeノードのビルドが毎回ダウンロードに頼って落ちる
 jobs:
   # ノード一覧の取得と、runtimeを全ノードへ広げるかどうかの判定だけを行う軽いジョブ。
   # ここを先に独立させることで、下のbuildジョブをノードごとのmatrixに割れる
   # （printNodesはGradleの設定フェーズだけで数秒、フルビルドを待つ必要が無い）。
   discover:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       nodes: ${{ steps.nodes.outputs.nodes }}
@@ -85,7 +90,7 @@ jobs:
           CANON=$(grep '^canonical_test_node' stonecutter.properties.toml | cut -d'"' -f2)
           # 全ノードを構成すると、借りたGradleのキャッシュに無いノードのMinecraftを1つずつ作り直して20分を超える。
           # 一覧はsettings.gradle.ktsが構成しないノードも持っているので、正典ノードだけを構成すれば足りる
-          NODES=$(./gradlew printNodes "-Pxaeronav.onlyNodes=$CANON" --console=plain | tee /dev/stderr | grep '^\[{')
+          NODES=$(.github/scripts/gradle-with-retry.sh printNodes "-Pxaeronav.onlyNodes=$CANON" --console=plain | tee /dev/stderr | grep '^\[{')
           echo "nodes=$NODES" >> "$GITHUB_OUTPUT"
           echo "canonical_node=$CANON" >> "$GITHUB_OUTPUT"
           if [ "${{ steps.full.outputs.full }}" = "true" ]; then
@@ -101,7 +106,7 @@ jobs:
   # ソースを共有する正典ノードでだけ行う（stonecutter.properties.tomlのcanonical_test_node）。
   build:
     needs: discover
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -162,7 +167,7 @@ jobs:
     # 重いslowTestを含む正典ノードとMinecraft起動確認を並行させ、CI全体の
     # クリティカルパスを「build + runtime」から「長い方だけ」にする。
     needs: discover
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # stepのtimeout-minutesだけでは、step以外で止まったときに既定の6時間まで必須チェックが埋まる。
     # 普段は3〜4分。ランナーごと応答しなくなった場合はこれでも止まらないことがある
     timeout-minutes: 30
@@ -428,7 +433,7 @@ jobs:
   server:
     needs: discover
     if: needs.discover.outputs.server_required == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -506,3 +511,20 @@ jobs:
             run/crash-reports
           if-no-files-found: warn
           retention-days: 7
+
+  # 失敗ジョブのやり直しを予約する（初回を含めて3回まで）。runが終わるまではやり直せないので別のworkflowに任せる。
+  # forkからのPRはトークンが読み取り専用で呼べない
+  retry:
+    needs: [discover, build, runtime, server]
+    if: >-
+      failure() && github.run_attempt < 3 &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Schedule a rerun of the failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run rerun-failed.yml -R "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}" -f run_id="$GITHUB_RUN_ID"

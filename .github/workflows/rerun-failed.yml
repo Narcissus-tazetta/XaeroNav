@@ -1,0 +1,46 @@
+name: Rerun failed CI jobs
+
+# 失敗の大半は配布元の一時的な不調なので、CIの失敗ジョブだけを時間を置いてやり直す。回数の上限はci.ymlのretryジョブが持つ。
+# GITHUB_TOKENが起こしたイベントで確実に起動できるのはworkflow_dispatchなので、workflow_runではなくCIから呼ぶ
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "CI run to rerun"
+        required: true
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Rerun the failed jobs after a pause
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          # 直後は同じ不調に当たりやすい
+          sleep 300
+
+          RUN=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID")
+          STATE=$(jq -r '"\(.status)/\(.conclusion)"' <<< "$RUN")
+          if [ "$STATE" != "completed/failure" ]; then
+            echo "::notice::run $RUN_ID is $STATE. Nothing to rerun."
+            exit 0
+          fi
+
+          # CIはブランチごとのconcurrencyで古い実行を打ち切るので、古いrunをやり直すと新しいrunが止まる
+          BRANCH=$(jq -r .head_branch <<< "$RUN")
+          NEWEST=$(gh api -X GET "repos/$GH_REPO/actions/workflows/ci.yml/runs" -f branch="$BRANCH" -f per_page=30 \
+            --jq "[.workflow_runs[] | select(.head_repository.full_name == \"$GH_REPO\")][0].id")
+          if [ "$NEWEST" != "$RUN_ID" ]; then
+            echo "::notice::A newer CI run ($NEWEST) exists on $BRANCH. Not rerunning $RUN_ID."
+            exit 0
+          fi
+
+          gh run rerun "$RUN_ID" --failed

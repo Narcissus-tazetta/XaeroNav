@@ -1,0 +1,23 @@
+// CIは数十ジョブが同時に依存を取りに行くので、Maven Centralに429で断られる。Centralを指すリポジトリを
+// Googleのミラーへ向け替える（順序は変えない）。gradle-with-retry.shが初回の実行にだけ渡し、
+// ミラーに無い・ミラーが落ちている場合はやり直しが本家へ取りに行く
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+def redirect = { repositories ->
+    repositories.all { repository ->
+        if (repository instanceof MavenArtifactRepository && repository.url.host == 'repo.maven.apache.org') {
+            repository.url = mirror
+        }
+    }
+}
+
+beforeSettings { settings ->
+    redirect(settings.buildscript.repositories)
+    redirect(settings.pluginManagement.repositories)
+    redirect(settings.dependencyResolutionManagement.repositories)
+}
+
+allprojects {
+    redirect(buildscript.repositories)
+    redirect(repositories)
+}

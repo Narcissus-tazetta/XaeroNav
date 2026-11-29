@@ -18,9 +18,10 @@ concurrency:
   group: release-${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
   cancel-in-progress: false
 
+# ランナーはubuntu-24.04に固定する。26.04にはJava 8が無く、古いForgeノードのビルドが毎回ダウンロードに頼って落ちる
 jobs:
   discover:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
@@ -109,7 +110,7 @@ jobs:
   # ノードごとに別ランナーでビルドする。1台で全ノードを順に作ると20分近くかかる
   build:
     needs: discover
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     strategy:
@@ -167,7 +168,7 @@ jobs:
           retention-days: 30
 
   credentials:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Verify publishing configuration
         env:
@@ -191,7 +192,7 @@ jobs:
 
   tag:
     needs: [discover, build, credentials]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -208,7 +209,7 @@ jobs:
 
   publish:
     needs: [discover, tag]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
@@ -272,7 +273,7 @@ jobs:
 
   github_release:
     needs: [discover, publish]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: read
