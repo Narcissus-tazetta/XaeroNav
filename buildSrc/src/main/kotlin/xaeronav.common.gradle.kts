@@ -159,7 +159,7 @@ val bench = tasks.register<Test>("bench") {
 // テストは正典ノードでだけ実行する。経路探索コアはローダーにもMCバージョンにも依存せず
 // （`pathfinding/`に`//?`を書かない鉄則）、どのノードで回しても同じ結果になるので、
 // 全ノードで回すのはCIの時間を丸ごと倍にするだけになる。コンパイルは全ノードで走る。
-val canonicalNode = node.properties.get<String>("canonical_test_node")
+val canonicalNode = node.properties.get("canonical_test_node")
 val isCanonicalNode = node.current.project == canonicalNode
 // テストの補助クラスは正典ノードのMinecraft APIで書いてあり、他の版ではコンパイルできない。
 // どうせ実行しないので、コンパイルも正典ノードだけにする

@@ -7,7 +7,7 @@ plugins {
 
 stonecutter.properties.tags(stonecutter.current.version, "forge")
 
-fun dep(key: String) = stonecutter.properties.get<String>("deps.$key")
+fun dep(key: String) = stonecutter.properties.get("deps.$key")
 
 val mcVersion = dep("minecraft")
 // xaeronav.common.gradle.ktsのtoolchain分岐と同じ境界線。1.17〜1.20.1専用のノードなので今のところ常にJava 17

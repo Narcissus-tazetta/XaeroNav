@@ -10,7 +10,7 @@ plugins {
 
 stonecutter.properties.tags(stonecutter.current.version, "forge")
 
-fun dep(key: String) = stonecutter.properties.get<String>("deps.$key")
+fun dep(key: String) = stonecutter.properties.get("deps.$key")
 val minecraftVersion = dep("minecraft")
 val mixinCompatibilityLevel = mixinCompatibilityLevelFor(minecraftVersion)
 val packFormat = packFormatFor(minecraftVersion)
