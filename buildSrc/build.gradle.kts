@@ -22,7 +22,7 @@ dependencies {
     implementation("gradle.plugin.org.jetbrains.gradle.plugin.idea-ext:gradle-idea-ext:1.2")
 
     // ノード名とノード別プロパティ（stonecutter.properties.toml）を規約プラグインから読むため
-    implementation("dev.kikugie:stonecutter:0.9.7")
+    implementation("dev.kikugie:stonecutter:0.10")
 
     // Javaの@Mixinをコンパイル時に検出し、mixin configへ自動登録する。
     // まだalpha公開のみなので、再現可能性のため動的版ではなく検証済みの版へ固定する。

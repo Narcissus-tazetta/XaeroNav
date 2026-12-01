@@ -9,7 +9,7 @@ plugins {
 
 stonecutter.properties.tags(stonecutter.current.version, "fabric")
 
-fun dep(key: String) = stonecutter.properties.get<String>("deps.$key")
+fun dep(key: String) = stonecutter.properties.get("deps.$key")
 
 val minecraftVersion = dep("minecraft")
 if (minecraftVersion.startsWith("1.16.")) {
