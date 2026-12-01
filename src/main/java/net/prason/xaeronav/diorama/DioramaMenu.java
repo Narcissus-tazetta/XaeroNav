@@ -10,13 +10,15 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.client.PathfindingState;
 import net.prason.xaeronav.client.TextCompat;
+import net.prason.xaeronav.xaero.XaeroHooks;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Dioramaの世界地図の右クリックメニューへ足す項目。並びと出し分けはXaero側
  * （{@code GuiMapRightClickMixin}・{@code WaypointReaderMixin}）に合わせてある。
  *
- * <p>mixin適用後はDioramaのクラスから呼ばれるので、mixinパッケージの外に置く。
+ * <p>mixin適用後はDioramaのクラスから呼ばれるので、mixinパッケージの外に置く。DioramaのAPIがこのビルドと
+ * 合わないとき（{@link LinkageError}）はゲームを落とさず、項目を足すのをやめる。
  */
 public final class DioramaMenu {
 
@@ -30,6 +32,16 @@ public final class DioramaMenu {
      * @param rough 地形が分からないときのおおよそのXZ。それも無ければ{@code null}
      */
     public static List<MapMenu.Item> withSpotItems(List<MapMenu.Item> original, @Nullable BlockPos spot,
+                                                   @Nullable BlockPos rough) {
+        try {
+            return addSpotItems(original, spot, rough);
+        } catch (LinkageError incompatible) {
+            XaeroHooks.disable(XaeroHooks.Hook.DIORAMA_MENU, incompatible);
+            return original;
+        }
+    }
+
+    private static List<MapMenu.Item> addSpotItems(List<MapMenu.Item> original, @Nullable BlockPos spot,
                                                    @Nullable BlockPos rough) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) {
@@ -55,6 +67,15 @@ public final class DioramaMenu {
 
     /** ウェイポイントを右クリックしたときのメニュー。 */
     public static List<MapMenu.Item> withWaypointItems(List<MapMenu.Item> original, Waypoint waypoint) {
+        try {
+            return addWaypointItems(original, waypoint);
+        } catch (LinkageError incompatible) {
+            XaeroHooks.disable(XaeroHooks.Hook.DIORAMA_MENU, incompatible);
+            return original;
+        }
+    }
+
+    private static List<MapMenu.Item> addWaypointItems(List<MapMenu.Item> original, Waypoint waypoint) {
         BlockPos target = new BlockPos(waypoint.x, waypoint.y, waypoint.z);
         List<MapMenu.Item> items = new ArrayList<>(original);
         // 先頭の2行は名前と座標

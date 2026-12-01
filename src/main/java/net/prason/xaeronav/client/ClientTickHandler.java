@@ -1,7 +1,11 @@
 package net.prason.xaeronav.client;
 
+import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.MutableComponent;
 import net.prason.xaeronav.diorama.DioramaPresence;
@@ -28,6 +32,9 @@ public final class ClientTickHandler {
     /** 連携の欠落を知らせたか。ワールドへ入るたびに繰り返すと、直しようが無い警告を毎回読ませることになる。 */
     private boolean hookNoticeShown;
 
+    /** 実行中に止まった連携のうち、知らせ済みのもの。 */
+    private final Set<XaeroHooks.Hook> reportedDisabledHooks = EnumSet.noneOf(XaeroHooks.Hook.class);
+
     private final ChangeGate<Boolean> slowTickGate = new ChangeGate<>();
 
     public void onClientTick() {
@@ -40,6 +47,7 @@ public final class ClientTickHandler {
         TickLaps.measure("pace sampling", () -> NavPace.INSTANCE.onClientTick());
         TickLaps.measure("Xaero hook check", () -> XaeroHookHealth.onClientTick());
         TickLaps.measure("rail memory", () -> RailMemory.INSTANCE.onClientTick());
+        reportDisabledHooks();
         // XaeroHookRuntimeProbeはXaero型を直接参照するため、通常起動ではクラス自体をloadしない。
         if (RUNTIME_HOOK_PROBE) {
             XaeroHookRuntimeProbe.onClientTick();
@@ -103,6 +111,19 @@ public final class ClientTickHandler {
         tellMissingHooks(player, missing, true, "hud.xaeronav.hook_missing_diorama");
     }
 
+    /** 実行中に止まった連携を、止まった時点で1度だけ知らせる。 */
+    private void reportDisabledHooks() {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null || reportedDisabledHooks.containsAll(XaeroHooks.disabled())) {
+            return;
+        }
+        List<XaeroHooks.Hook> fresh = new ArrayList<>(XaeroHooks.disabled());
+        fresh.removeAll(reportedDisabledHooks);
+        reportedDisabledHooks.addAll(fresh);
+        tellMissingHooks(player, fresh, false, "hud.xaeronav.hook_missing");
+        tellMissingHooks(player, fresh, true, "hud.xaeronav.hook_missing_diorama");
+    }
+
     /** 当たらなかった連携を、連携先のMODごとに1通にまとめて知らせる。 */
     private static void tellMissingHooks(LocalPlayer player, List<XaeroHooks.Hook> missing, boolean diorama,
                                          String messageKey) {
@@ -115,7 +136,7 @@ public final class ClientTickHandler {
                 features.append(" / ");
             }
             features.append(TextCompat.translatable(hook.nameKey()));
-            XaeroNav.LOGGER.warn("XaeroNav: map integration mixin is not applied ({} / {})."
+            XaeroNav.LOGGER.warn("XaeroNav: map integration is unavailable ({} / {})."
                     + " The installed version of that mod may be outside the supported range",
                     hook.modId(), hook.className());
         }

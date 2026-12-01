@@ -1,6 +1,8 @@
 package net.prason.xaeronav.diorama;
 
 //? if diorama {
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.util.Arrays;
 
 import dev.diorama.MapScreen;
@@ -14,6 +16,8 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.client.ClientCompat;
 import net.prason.xaeronav.client.MapPathOverlay;
+import net.prason.xaeronav.xaero.XaeroHooks;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Dioramaの地図（世界地図・ミニマップ）へ経路を描く。
@@ -24,6 +28,9 @@ import net.prason.xaeronav.client.MapPathOverlay;
  *
  * <p>描画そのものはDioramaの{@code MapCanvas}に任せる。Minecraft 1.21.6でGUIの描き方が変わっており、
  * その差を{@code MapCanvas}が吸収しているため。
+ *
+ * <p>入口の2つは、DioramaのAPIがこのビルドと合わないとき（{@link LinkageError}）にゲームを落とさず、
+ * その地図への描画だけを止める。
  */
 public final class DioramaRouteCanvas {
 
@@ -41,6 +48,12 @@ public final class DioramaRouteCanvas {
     private static final int MARKER_COLOR = 0xFFFFFFFF;
     private static final int MARKER_OUTLINE_COLOR = 0xFF101010;
 
+    /**
+     * 回転するミニマップのあるDiorama（0.11.0〜）の{@code View#turn}（地図の中心まわりの時計回りの角度、ラジアン）。
+     * コンパイルに使う下限の版には無いので実行時に探し、無ければ{@code null}。
+     */
+    private static final @Nullable Method TURN = turnAccessor();
+
     private DioramaRouteCanvas() {
     }
 
@@ -49,19 +62,56 @@ public final class DioramaRouteCanvas {
      * 別の次元の地図に重ねても意味が無い。
      */
     public static void drawOnWorldMap(GuiGraphics graphics, MapViewport.View view) {
-        if (ClientCompat.screen(Minecraft.getInstance()) instanceof MapScreen screen
-                && !screen.dimension().equals(Waypoints.dimension())) {
+        if (!XaeroHooks.applied(XaeroHooks.Hook.DIORAMA_MAP)) {
             return;
         }
-        draw(graphics, view);
+        try {
+            if (ClientCompat.screen(Minecraft.getInstance()) instanceof MapScreen screen
+                    && !screen.dimension().equals(Waypoints.dimension())) {
+                return;
+            }
+            draw(graphics, view);
+        } catch (LinkageError incompatible) {
+            XaeroHooks.disable(XaeroHooks.Hook.DIORAMA_MAP, incompatible);
+        }
     }
 
-    public static void draw(GuiGraphics graphics, MapViewport.View view) {
+    public static void drawOnMinimap(GuiGraphics graphics, MapViewport.View view) {
+        if (!XaeroHooks.applied(XaeroHooks.Hook.DIORAMA_MINIMAP)) {
+            return;
+        }
+        try {
+            draw(graphics, view);
+        } catch (LinkageError incompatible) {
+            XaeroHooks.disable(XaeroHooks.Hook.DIORAMA_MINIMAP, incompatible);
+        }
+    }
+
+    private static @Nullable Method turnAccessor() {
+        try {
+            return MapViewport.View.class.getMethod("turn");
+        } catch (NoSuchMethodException olderDiorama) {
+            return null;
+        }
+    }
+
+    private static float turnOf(MapViewport.View view) {
+        if (TURN == null) {
+            return 0;
+        }
+        try {
+            return (float) TURN.invoke(view);
+        } catch (IllegalAccessException | InvocationTargetException unexpected) {
+            throw new IllegalStateException("Diorama's View#turn is not readable", unexpected);
+        }
+    }
+
+    private static void draw(GuiGraphics graphics, MapViewport.View view) {
         MapPathOverlay.Snapshot snapshot = MapPathOverlay.snapshotForDiorama();
         if (snapshot.isEmpty()) {
             return;
         }
-        Quads quads = new Quads(view);
+        Quads quads = new Quads(view, turnOf(view));
         MapPathOverlay.drawRoute(snapshot, quads);
         BlockPos goal = snapshot.goal();
         if (goal != null && snapshot.goalMarker()) {
@@ -81,13 +131,23 @@ public final class DioramaRouteCanvas {
         private final float top;
         private final float right;
         private final float bottom;
+        /**
+         * 回転するミニマップの角度。{@code MapCanvas#solids}は回されずに描かれる（Dioramaが回すのは地図の絵と
+         * {@code solid}だけ）ので、頂点はここで回す。
+         */
+        private final boolean turned;
+        private final float sin;
+        private final float cos;
         private float[] xyz = new float[12 * 256];
         private int[] colors = new int[256];
         private int count;
         private int height;
 
-        Quads(MapViewport.View view) {
+        Quads(MapViewport.View view, float turn) {
             this.view = view;
+            this.turned = turn != 0;
+            this.sin = (float) Math.sin(turn);
+            this.cos = (float) Math.cos(turn);
             this.circle = view.round() ? Circle.in(view) : null;
             this.left = view.x();
             this.top = view.y();
@@ -135,8 +195,15 @@ public final class DioramaRouteCanvas {
 
         private void add(float x1, float y1, float x2, float y2, int argb) {
             if (circle != null) {
-                // 点は小さいので、丸いミニマップでは中心が円の外なら丸ごと落とせば足りる
-                if (!circle.contains((x1 + x2) / 2, (y1 + y2) / 2)) {
+                // 点は小さいので、丸いミニマップでは中心が円の外なら丸ごと落とせば足りる（円は回しても変わらない）
+                if (!circle.contains(turnedX((x1 + x2) / 2, (y1 + y2) / 2), turnedY((x1 + x2) / 2, (y1 + y2) / 2))) {
+                    return;
+                }
+            } else if (turned) {
+                // 回した矩形は枠で切り詰められないので、丸と同じく中心が外なら落とす
+                float x = turnedX((x1 + x2) / 2, (y1 + y2) / 2);
+                float y = turnedY((x1 + x2) / 2, (y1 + y2) / 2);
+                if (x < left || x > right || y < top || y > bottom) {
                     return;
                 }
             } else {
@@ -154,15 +221,29 @@ public final class DioramaRouteCanvas {
             }
             // 角の順はMapCanvasの決まり（左上・左下・右下・右上）。逆回りは描かれない
             int base = count * 12;
-            xyz[base] = x1;
-            xyz[base + 1] = y1;
-            xyz[base + 3] = x1;
-            xyz[base + 4] = y2;
-            xyz[base + 6] = x2;
-            xyz[base + 7] = y2;
-            xyz[base + 9] = x2;
-            xyz[base + 10] = y1;
+            corner(base, x1, y1);
+            corner(base + 3, x1, y2);
+            corner(base + 6, x2, y2);
+            corner(base + 9, x2, y1);
             colors[count++] = argb;
+        }
+
+        private void corner(int at, float x, float y) {
+            xyz[at] = turned ? turnedX(x, y) : x;
+            xyz[at + 1] = turned ? turnedY(x, y) : y;
+        }
+
+        /** 地図の中心まわりに回した画面座標。向きはDioramaの{@code View#screenX(u, v)}と同じ。 */
+        private float turnedX(float x, float y) {
+            float cx = view.x() + view.width() / 2.0f;
+            float cy = view.y() + view.height() / 2.0f;
+            return cx + (x - cx) * cos - (y - cy) * sin;
+        }
+
+        private float turnedY(float x, float y) {
+            float cx = view.x() + view.width() / 2.0f;
+            float cy = view.y() + view.height() / 2.0f;
+            return cy + (x - cx) * sin + (y - cy) * cos;
         }
 
         private static int channel(float value) {

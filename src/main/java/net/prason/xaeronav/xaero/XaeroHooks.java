@@ -1,8 +1,11 @@
 package net.prason.xaeronav.xaero;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
+import net.prason.xaeronav.XaeroNav;
 import net.prason.xaeronav.platform.ModPresence;
 
 /**
@@ -46,23 +49,39 @@ public final class XaeroHooks {
         }
     }
 
+    /** 当たったあと、実行中に連携先のAPIが合わないと分かって止めた機能。描画スレッドだけが触る。 */
+    private static final Set<Hook> disabled = EnumSet.noneOf(Hook.class);
+
     private XaeroHooks() {
+    }
+
+    /** その機能をこの起動の間は止める。利用者への通知は{@link #disabled()}を見る側が出す。 */
+    public static void disable(Hook hook, LinkageError cause) {
+        if (disabled.add(hook)) {
+            XaeroNav.LOGGER.warn("XaeroNav: disabling {} because the installed {} does not match this build",
+                    hook.name(), hook.modId(), cause);
+        }
+    }
+
+    /** {@link #disable}で止めた機能。 */
+    public static Set<Hook> disabled() {
+        return disabled;
     }
 
     /** 連携先のMODは読み込まれているのに、mixinが当たっていない機能。空なら全て当たっている。 */
     public static List<Hook> missing() {
         List<Hook> missing = new ArrayList<>();
         for (Hook hook : Hook.values()) {
-            if (ModPresence.isLoaded(hook.modId()) && !applied(hook.className())) {
+            if (ModPresence.isLoaded(hook.modId()) && !applied(hook)) {
                 missing.add(hook);
             }
         }
         return List.copyOf(missing);
     }
 
-    /** その連携1つが実際に当たっているか。 */
+    /** その連携1つが実際に当たっていて、止めてもいないか。 */
     public static boolean applied(Hook hook) {
-        return applied(hook.className());
+        return !disabled.contains(hook) && applied(hook.className());
     }
 
     private static boolean applied(String className) {

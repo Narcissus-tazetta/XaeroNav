@@ -1,7 +1,8 @@
 package net.prason.xaeronav.xaero;
 
 /**
- * Xaero連携のmixinが当たったことの目印。注入先のクラス1つにつき1つのmixinがこれを実装する。
+ * 地図MOD連携のmixinが当たったことの目印。Xaeroは注入先のクラス1つにつき1つのmixinがこれを実装し、
+ * Dioramaは{@link net.prason.xaeronav.mixin.XaeroNavMixinPlugin}が注入を確かめてから付ける。
  *
  * <p>mixinが当たらなかったときは例外も警告も出ない（{@code xaeronav-xaero.mixins.json}は
  * required=false）。ユーザーには「地図に線が出ない」としか見えず、原因がXaeroの版なのか設定なのかを

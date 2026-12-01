@@ -361,7 +361,7 @@ Modrinth・CurseForgeへ付ける対応バージョンの両方を決める。
   `verifyDistribution`が、どのjarにも利用者のJavaで読めないクラスや`compatibilityLevel`が無いことを検査する
 - **Forge 1.16.5はMixinExtrasを同梱せず、jar-in-jarも無い**。`mixinextras-common`を
   `net.prason.xaeronav.shadow.mixinextras`へ移して配布jarへ入れ、mixin configのplugin
-  （`mixin/MixinExtrasBootstrapPlugin`）で起動する。pluginの行は1.16.5-forgeの`processResources`だけが足す
+  （`mixin/XaeroNavMixinPlugin`）で起動する
 - **本番のForge 1.16.5はSRG名で動く**。refmapはArchitectury LoomのMixin APで作る（`useLegacyMixinAp`）
 - **Xaeroの1.16.5 Forge版はcoremod（JavaScript）の中にSRG名を直書きしている**。本番では問題ないが、
   Mojang名で動く開発環境では`NoClassDefFoundError: ToggleableKeyBinding`で起動しない。

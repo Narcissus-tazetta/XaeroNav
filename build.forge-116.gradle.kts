@@ -44,7 +44,6 @@ configurations.all {
     }
 }
 
-val mixinExtrasPlugin = "net.prason.xaeronav.mixin.MixinExtrasBootstrapPlugin"
 val shadedMixinExtras: Configuration by configurations.creating { isTransitive = false }
 
 // Xaeroを開発実行（runClient）へ載せるか。`./gradlew runClient -Pwith_xaero=false` で外せる。
@@ -71,12 +70,12 @@ dependencies {
     // @WrapOperation・@ModifyReturnValueはMixin本体のAPが知らない注入なので、これが無いとrefmapへ載らない
     annotationProcessor("io.github.llamalad7:mixinextras-common:${dep("mixinextras")}")
     shadedMixinExtras("io.github.llamalad7:mixinextras-common:${dep("mixinextras")}")
-    // 開発実行では移し替える前のMixinExtrasをそのまま使う（MixinExtrasBootstrapPluginが起動する）
+    // 開発実行では移し替える前のMixinExtrasをそのまま使う（XaeroNavMixinPluginが起動する）
     "localRuntime"("io.github.llamalad7:mixinextras-common:${dep("mixinextras")}")
 }
 
 // Forge 1.16.5はMixinExtrasを同梱せず、jar-in-jarも無い。他のMODが別の版を同梱していてもぶつからないよう、
-// 自分のパッケージへ移して配布jarへ入れる（起動はMixinExtrasBootstrapPlugin）。
+// 自分のパッケージへ移して配布jarへ入れる（起動はXaeroNavMixinPlugin）。
 val shadowJar = tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar") {
     configurations.set(listOf(shadedMixinExtras))
     relocate("com.llamalad7.mixinextras", "net.prason.xaeronav.shadow.mixinextras")
@@ -143,7 +142,6 @@ tasks.named<ProcessResources>("processResources").configure {
     )
 
     inputs.properties(replaceProperties)
-    inputs.property("mixin_plugin", mixinExtrasPlugin)
 
     exclude("fabric.mod.json")
     exclude("xaeronav.accesswidener")
@@ -154,9 +152,6 @@ tasks.named<ProcessResources>("processResources").configure {
     }
     filesMatching("xaeronav-xaero.mixins.json") {
         expand(replaceProperties)
-        filter { line ->
-            line.replace("\"package\":", "\"plugin\": \"$mixinExtrasPlugin\",\n  \"package\":")
-        }
     }
     filesMatching("pack.mcmeta") {
         expand(replaceProperties)
