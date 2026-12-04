@@ -8,6 +8,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.tags.FluidTags;
@@ -384,10 +385,12 @@ public final class XaeroMapReader {
      * <p><b>メインスレッド専用。</b>Xaeroのリージョン構造を触る。
      *
      * @param step 何ブロックおきに見るか。格子のセル辺の半分にすると、1セルにつき数点が入る
+     * @param mappedChunk どれかのレイヤーにタイルがあったチャンク（{@link PackedXZ#pack}したチャンク座標）。
+     *                    床が1枚も無くても呼ぶ——地図が見た上で床が無い場所と、見ていない場所を分けるため
      * @return 報告した床の数。0なら、この範囲の地図をXaeroがまだ持っていない
      */
     public static int forEachCaveFloor(int minBlockX, int minBlockZ, int sizeX, int sizeZ,
-                                        int referenceY, int step, FloorVisitor visitor) {
+                                        int referenceY, int step, FloorVisitor visitor, LongConsumer mappedChunk) {
         MapProcessor processor = processor();
         if (processor == null) {
             return 0;
@@ -403,6 +406,7 @@ public final class XaeroMapReader {
                     forEachLoadedTile(processor, caveLayer, regionX, regionZ, tile -> {
                         int blockX = tile.getChunkX() * 16;
                         int blockZ = tile.getChunkZ() * 16;
+                        mappedChunk.accept(PackedXZ.pack(tile.getChunkX(), tile.getChunkZ()));
                         for (int x = 0; x < 16; x += step) {
                             for (int z = 0; z < 16; z += step) {
                                 if (blockX + x < minBlockX || blockX + x >= minBlockX + sizeX
