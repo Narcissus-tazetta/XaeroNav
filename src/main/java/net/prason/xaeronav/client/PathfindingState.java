@@ -802,8 +802,14 @@ public final class PathfindingState {
      * ブロック単位で正しいことを前提にはできない。
      *
      * <p>要求されたYに最も近い立てる高さを選ぶ（最寄りの地表とは限らない — 洞窟内の目的地も指定できる）。
+     * 列に立てる所が無ければ、{@link #SHORE_RADIUS_BLOCKS}内で最も近い列へ寄せる（{@link #nearestStandableColumn}）。
      * 列が未読み込みならXaeroの地図データへ、それも無ければ元の座標へ順に落とす。
      * 寄せた先が自然の木の上なら、木の下の地面へ下ろす（{@link TreeGoal}）。
+     *
+     * <p>天井のある次元では論理高さの内側だけを見る。岩盤の天井の上も「立てる所」なので、外まで見ると天井の下に
+     * 立てる所が無い列（ネザーの溶岩の海の上・岩で埋まった列。保存ワールドのネザーでは4割）はどの高さを指しても
+     * 天井の上へ寄り、岩盤は掘れないので辿り着けない目的地を追い続けた。天井の上を指したとき（そこに居て地図で
+     * 指した）だけは外まで見る。
      */
     static BlockPos resolveGoalStandable(Level level, BlockPos goal) {
         int x = goal.getX();
@@ -813,19 +819,110 @@ public final class PathfindingState {
             return fromMap != null ? fromMap : goal;
         }
         int minY = GameCompat.minBuildHeight(level) + 1;
-        int maxY = GameCompat.maxBuildHeight(level) - 2;
+        int maxY = standableTop(level, goal.getY());
         int requested = Mth.clamp(goal.getY(), minY, maxY);
+        int y = nearestStandableY(level, x, z, requested, minY, maxY);
+        if (y != NO_STANDABLE) {
+            return offTree(level, new BlockPos(x, y, z));
+        }
+        BlockPos shore = nearestStandableColumn(level, x, z, requested, minY, maxY);
+        if (shore == null) {
+            return goal;
+        }
+        LOGGER.info("XaeroNav: goal column has nowhere to stand, moved the goal to the nearest standable column ({} -> {})",
+                goal.toShortString(), shore.toShortString());
+        return offTree(level, shore);
+    }
+
+    /** 立てる高さの上限。天井のある次元では、天井の上を指したときを除いて論理高さの内側（{@link #resolveGoalStandable}）。 */
+    private static int standableTop(Level level, int requestedY) {
+        int buildTop = GameCompat.maxBuildHeight(level) - 2;
+        if (!level.dimensionType().hasCeiling()) {
+            return buildTop;
+        }
+        int logicalTop = GameCompat.minBuildHeight(level) + level.dimensionType().logicalHeight() - 2;
+        return requestedY > logicalTop + 1 ? buildTop : Math.min(buildTop, logicalTop);
+    }
+
+    private static final int NO_STANDABLE = Integer.MIN_VALUE;
+
+    /** 列で{@code requested}に最も近い立てる高さ。同着は下を選ぶ。無ければ{@link #NO_STANDABLE}。 */
+    private static int nearestStandableY(Level level, int x, int z, int requested, int minY, int maxY) {
         for (int offset = 0; offset <= maxY - minY; offset++) {
             int below = requested - offset;
             if (below >= minY && standableAt(level, x, below, z)) {
-                return offTree(level, new BlockPos(x, below, z));
+                return below;
             }
             int above = requested + offset;
             if (offset > 0 && above <= maxY && standableAt(level, x, above, z)) {
-                return offTree(level, new BlockPos(x, above, z));
+                return above;
             }
         }
-        return goal;
+        return NO_STANDABLE;
+    }
+
+    /**
+     * 目的地の列に立てる所が無いときに寄せる範囲。地図で溶岩の海を指したときに岸へ向かわせるためのもので、
+     * これより広い溶岩の海の真ん中は寄せずに指定のまま残す（探索が橋を架けて向かう）。
+     */
+    static final int SHORE_RADIUS_BLOCKS = 24;
+
+    /**
+     * {@link #SHORE_RADIUS_BLOCKS}内で、指した点{@code (x, requested, z)}に3次元で最も近い立てる所（各列では
+     * {@code requested}に最も近い高さ）。読み込まれていない列は見ない。無ければ{@code null}。
+     *
+     * <p>水平距離だけで選ぶと、溶岩の海の水面を指したのに数ブロック先の高い崖の上へ寄った（実機: 水平8・上に41を、
+     * 水平10・上に4より先に選んだ）。
+     *
+     * <p>内側の輪から見て、見つかった距離以下の輪を見終えたら打ち切る（外の輪はチェビシェフ距離が大きいので、
+     * 高さの差を足した距離も縮まない）。見つからないと全域を走査するので、毎tick呼ばないこと。
+     */
+    private static @Nullable BlockPos nearestStandableColumn(Level level, int x, int z, int requested, int minY, int maxY) {
+        BlockPos best = null;
+        long bestDistanceSq = Long.MAX_VALUE;
+        long radiusSq = (long) SHORE_RADIUS_BLOCKS * SHORE_RADIUS_BLOCKS;
+        for (int ring = 1; ring <= SHORE_RADIUS_BLOCKS; ring++) {
+            if (best != null && bestDistanceSq <= (long) ring * ring) {
+                break;
+            }
+            for (int dz = -ring; dz <= ring; dz++) {
+                int step = Math.abs(dz) == ring ? 1 : 2 * ring;
+                for (int dx = -ring; dx <= ring; dx += step) {
+                    long horizontalSq = (long) dx * dx + (long) dz * dz;
+                    if (horizontalSq > radiusSq || horizontalSq >= bestDistanceSq) {
+                        continue;
+                    }
+                    int cx = x + dx;
+                    int cz = z + dz;
+                    if (level.getChunkSource().getChunkNow(cx >> 4, cz >> 4) == null) {
+                        continue;
+                    }
+                    int y = nearestStandableY(level, cx, cz, requested, minY, maxY);
+                    if (y == NO_STANDABLE) {
+                        continue;
+                    }
+                    long rise = y - requested;
+                    long distanceSq = horizontalSq + rise * rise;
+                    if (distanceSq < bestDistanceSq) {
+                        best = new BlockPos(cx, y, cz);
+                        bestDistanceSq = distanceSq;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    /** 寄せ先の候補を見る範囲（{@link #SHORE_RADIUS_BLOCKS}）のチャンクがすべて読み込まれているか。 */
+    private static boolean shoreChunksLoaded(Level level, int x, int z) {
+        for (int cz = (z - SHORE_RADIUS_BLOCKS) >> 4; cz <= (z + SHORE_RADIUS_BLOCKS) >> 4; cz++) {
+            for (int cx = (x - SHORE_RADIUS_BLOCKS) >> 4; cx <= (x + SHORE_RADIUS_BLOCKS) >> 4; cx++) {
+                if (level.getChunkSource().getChunkNow(cx, cz) == null) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static BlockPos offTree(Level level, BlockPos standable) {
@@ -842,10 +939,11 @@ public final class PathfindingState {
      *
      * <p>設定時に列が読めなければ、目的地のYは地図の推定か指定そのまま——地図クリックのYは岩の中に落ちることがある
      * （実機のネザー: 要塞の柱の中）。そのままだと航法グラフが目的地へ繋がらず、窓に入った途端にガイドが使えなくなる。
-     * 変わるのは高さだけなので、引いてある経路と航法グラフは残す（{@link #retargetGoal}）。
+     * 変わるのは高さか、列に立てる所が無いときの近くの列への寄せだけなので、引いてある経路と航法グラフは残す（{@link #retargetGoal}）。
      *
      * <p>読み込み直後のチャンクは中身がまだ届いていないことがある（{@link PathValidator}参照）。立てる所が
-     * 見つからないうちは寄せ直しを諦めず、次の機会に読み直す。
+     * 見つからないうちは寄せ直しを諦めず、次の機会に読み直す。寄せ先を探す範囲がすべて読み込まれても見つからなければ
+     * 諦めて指定のまま残す（広い溶岩の海の真ん中。見るたびに範囲全体を走査するので、見続けない）。
      */
     private boolean resolveGoalOnceLoaded(Level level) {
         BlockPos requested = unresolvedGoal;
@@ -857,13 +955,18 @@ public final class PathfindingState {
         ticksSinceGoalResolveCheck = 0;
         BlockPos resolved = resolveGoalStandable(level, requested);
         if (!standableAt(level, resolved.getX(), resolved.getY(), resolved.getZ())) {
+            if (shoreChunksLoaded(level, requested.getX(), requested.getZ())) {
+                LOGGER.info("XaeroNav: no standable spot within {} blocks of the goal, keeping it as requested ({})",
+                        SHORE_RADIUS_BLOCKS, current.toShortString());
+                unresolvedGoal = null;
+            }
             return false;
         }
         unresolvedGoal = null;
         if (resolved.equals(current)) {
             return false;
         }
-        LOGGER.info("XaeroNav: goal column loaded, moved the goal to a standable height ({} -> {})",
+        LOGGER.info("XaeroNav: goal column loaded, moved the goal to a standable spot ({} -> {})",
                 current.toShortString(), resolved.toShortString());
         if (flying) {
             restartLeg(requested);
@@ -874,7 +977,7 @@ public final class PathfindingState {
     }
 
     /**
-     * 目的地を同じ列の別の高さへ差し替える。{@link #setGoal}と違って、引いてある経路は消さない。
+     * 目的地を同じ列の別の高さ（か、すぐ近くの列。{@link #SHORE_RADIUS_BLOCKS}）へ差し替える。{@link #setGoal}と違って、引いてある経路は消さない。
      *
      * <p>消すと航法グラフを窓全体から組み直すまで経路が出ない（実機のネザー: 寄せ直しから約19秒）。高さが変わっても
      * 経路はおおむね同じ所へ向かっていて、末端からの継ぎ足しは新しい目的地を狙う。航法グラフの辺も高さに依存しないので、
