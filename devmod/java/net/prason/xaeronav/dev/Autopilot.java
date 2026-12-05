@@ -50,6 +50,9 @@ public final class Autopilot {
     private boolean finished;
     private BlockPos stillAt;
     private int stillTicks;
+    /** 辿っている経路と、その中で最後に居た歩。同じ経路のあいだは後戻りしない（{@link #targetStep}）。 */
+    private List<PathStep> followed;
+    private int followedAt;
 
     public Autopilot() {
         ConfigShot.armIfRequested();
@@ -136,7 +139,11 @@ public final class Autopilot {
             return;
         }
         List<PathStep> steps = result.steps();
-        int target = targetStep(steps, mc.player.position());
+        int from = steps == followed ? followedAt : 0;
+        int at = nearestStep(steps, mc.player.position(), from);
+        followed = steps;
+        followedAt = at;
+        int target = Math.min(steps.size() - 1, at + 1);
         Vec3 next = center(steps.get(target).pos());
         if (report) {
             XaeroNav.LOGGER.info("XaeroNav autopilot: step {}/{} at {}, player {}", target, steps.size(),
@@ -240,17 +247,24 @@ public final class Autopilot {
     }
 
     /** いちばん近い手の次の手。 */
-    private static int targetStep(List<PathStep> steps, Vec3 at) {
-        int nearest = 0;
+    /**
+     * {@code from}以降で今いる所に最も近い歩。同着は後ろの歩。
+     *
+     * <p>継ぎ足した経路は同じ地点を2度通ることがある（掘り下がって探索の上限で止まり、次の継ぎ足しが登り返す）。
+     * 先頭から最寄りを取ると、2度目の地点に着くたびに1度目の地点と見なしてその次（掘り下がる歩）へ戻り、
+     * 2歩の間を往復して止まった（実機のネザー: 3分半）。
+     */
+    private static int nearestStep(List<PathStep> steps, Vec3 at, int from) {
+        int nearest = from;
         double best = Double.MAX_VALUE;
-        for (int i = 0; i < steps.size(); i++) {
+        for (int i = from; i < steps.size(); i++) {
             double d = center(steps.get(i).pos()).distanceToSqr(at);
-            if (d < best) {
+            if (d <= best) {
                 best = d;
                 nearest = i;
             }
         }
-        return Math.min(steps.size() - 1, nearest + 1);
+        return nearest;
     }
 
     private static Vec3 center(BlockPos pos) {
