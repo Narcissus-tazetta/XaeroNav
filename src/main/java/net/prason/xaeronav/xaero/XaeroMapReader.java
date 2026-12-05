@@ -331,11 +331,28 @@ public final class XaeroMapReader {
      */
     public static SurfaceGrid readSurfaceDetailed(int minBlockX, int minBlockZ, int sizeX, int sizeZ,
                                                    int referenceY) {
-        SurfaceGridBuilder builder = new SurfaceGridBuilder(minBlockX, minBlockZ, sizeX, sizeZ);
         MapProcessor processor = processor();
         if (processor == null) {
-            return builder.build();
+            return new SurfaceGridBuilder(minBlockX, minBlockZ, sizeX, sizeZ).build();
         }
+        return readDetailed(processor, layersFor(processor, referenceY), minBlockX, minBlockZ, sizeX, sizeZ, referenceY);
+    }
+
+    /**
+     * 地表レイヤーだけをブロック解像度で読む（現世の窓の外の推定、{@code SurfaceCostToGo}）。洞窟レイヤーは混ぜない——
+     * プレイヤーが地下にいても、窓の外で知りたいのは地表をどう歩くかなので。
+     */
+    public static SurfaceGrid readSurfaceLayerDetailed(int minBlockX, int minBlockZ, int sizeX, int sizeZ) {
+        MapProcessor processor = processor();
+        if (processor == null) {
+            return new SurfaceGridBuilder(minBlockX, minBlockZ, sizeX, sizeZ).build();
+        }
+        return readDetailed(processor, new int[] {SURFACE_LAYER}, minBlockX, minBlockZ, sizeX, sizeZ, 0);
+    }
+
+    private static SurfaceGrid readDetailed(MapProcessor processor, int[] layers, int minBlockX, int minBlockZ,
+                                            int sizeX, int sizeZ, int referenceY) {
+        SurfaceGridBuilder builder = new SurfaceGridBuilder(minBlockX, minBlockZ, sizeX, sizeZ);
 
         int minChunkX = minBlockX >> 4;
         int maxChunkX = (minBlockX + sizeX - 1) >> 4;
@@ -347,7 +364,7 @@ public final class XaeroMapReader {
         int maxRegionZ = maxChunkZ >> CHUNKS_PER_REGION_SHIFT;
 
         LayerMerge merge = new LayerMerge(minBlockX, minBlockZ, sizeX, sizeZ, referenceY);
-        for (int caveLayer : layersFor(processor, referenceY)) {
+        for (int caveLayer : layers) {
             for (int regionX = minRegionX; regionX <= maxRegionX; regionX++) {
                 for (int regionZ = minRegionZ; regionZ <= maxRegionZ; regionZ++) {
                     forEachLoadedTile(processor, caveLayer, regionX, regionZ,
