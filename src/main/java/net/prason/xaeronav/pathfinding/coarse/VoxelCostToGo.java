@@ -42,7 +42,8 @@ public final class VoxelCostToGo implements CostToGo {
      * 縮めた表は幾何ヒューリスティックに埋もれ、迂回すべき向きを言わなくなる。
      *
      * <p>比を落とす側も測ってある: 11.1→3.0→1.5倍で1回の探索の前進は5→5→4ブロックで、
-     * どのみち改善しない。<b>この表の値段はいじる場所ではない。</b>
+     * どのみち改善しない。<b>この表の値段はいじる場所ではない。</b>地図が見ていない場所だけは別の値段にする
+     * （{@link #UNKNOWN_PENALTY}）。
      */
     private static final double OPEN_PENALTY =
             (ActionCosts.PLACE_BLOCK_OVERHEAD_TICKS + ActionCosts.SPRINT_ONE_BLOCK)
@@ -57,6 +58,19 @@ public final class VoxelCostToGo implements CostToGo {
      * 揃えてある。この表の役目は大まかな向きを出すことで、溶岩を1マス単位で避けるのは層3の仕事。
      */
     private static final double LAVA_PENALTY = OPEN_PENALTY;
+
+    /**
+     * 地図がチャンクごと持っていない場所（{@link VoxelTerrain#markUnknown}）を1ブロック進む値段（疾走の何倍か）。
+     *
+     * <p>床の無いセル（{@link #OPEN_PENALTY}、約11倍）と同じにすると、初めて行くネザーでは歩いた帯の外が全部
+     * 橋の値段になり、組み直すたびにガイドが歩いた帯へ引き戻す。逆に既知の廊下（1倍）以下にすると
+     * 「知らない方へ行け」と言い出して悪化した（測定済み）。間に置く。
+     *
+     * <p>実測（2026-12-04、`RandomSweepBenchTest`のネザー長距離12本、地図は歩いた周り240ブロック・洞窟レイヤー1枚、
+     * 厳密な最適との比の合計）: 11倍（従来）1.433、5倍1.341、<b>3倍1.235</b>、2倍1.247。地図がすべて埋まっていれば
+     * 未知の柱が無いので従来と同じ（1.064）。
+     */
+    static final double UNKNOWN_PENALTY = 3.0;
 
     /**
      * 溶岩に橋を架けない設定のときの、溶岩の面の値段。渡れないので<b>床の無いセルより高く
@@ -160,7 +174,9 @@ public final class VoxelCostToGo implements CostToGo {
                         boolean cut = kind == VoxelTerrain.STANDABLE
                                 && terrain.kindAt(current) == VoxelTerrain.STANDABLE
                                 && !terrain.walkable(neighbor, current);
-                        double next = cost[current] + blocks * rate(cut ? VoxelTerrain.OPEN : kind, lavaPassable);
+                        double rate = kind == VoxelTerrain.OPEN && terrain.unknownAt(neighbor)
+                                ? ActionCosts.SPRINT_ONE_BLOCK * UNKNOWN_PENALTY : rate(cut ? VoxelTerrain.OPEN : kind, lavaPassable);
+                        double next = cost[current] + blocks * rate;
                         if (next < cost[neighbor]) {
                             cost[neighbor] = next;
                             open.add(new Entry(neighbor, next));

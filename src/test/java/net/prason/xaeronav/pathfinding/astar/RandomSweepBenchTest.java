@@ -71,6 +71,11 @@ public class RandomSweepBenchTest {
     /** 始点・目的地を置く範囲（箱の中心からの半径）。窓が箱の外を見ないよう、既定は768四方の箱で±200。 */
     private static final int SPREAD = Integer.getInteger("xaeronav.sweepSpread", 200);
     private static final String TAG = System.getProperty("xaeronav.sweepTag", "");
+    /** 各ルートでガイド無し・重み1のA*（許容な下限だけ）を回して厳密な最適を出す。{@code sweepExactOnly}なら歩きは省く。 */
+    private static final boolean EXACT = Boolean.getBoolean("xaeronav.sweepExact");
+    private static final boolean EXACT_ONLY = Boolean.getBoolean("xaeronav.sweepExactOnly");
+    private static final int EXACT_NODES = Integer.getInteger("xaeronav.exactNodes", 60_000_000);
+    private static final int EXACT_SECONDS = Integer.getInteger("xaeronav.exactSeconds", 1800);
 
     public enum Dim { OVERWORLD, NETHER, END }
 
@@ -177,6 +182,19 @@ public class RandomSweepBenchTest {
                 BlockPos[] route = routes.get(index);
                 BlockPos start = StanceFinder.resolveStart(cells, route[0]);
                 BlockPos goal = StanceFinder.resolveGoal(cells, route[1]);
+                if (EXACT) {
+                    // 航法グラフの真値は掘る区間を安く見るので、ガイド無し（Heuristicだけ＝許容）・重み1のA*を物差しにする
+                    long t0 = System.currentTimeMillis();
+                    PathResult exact = new AStarPathfinder(cells, new SearchLimits(EXACT_NODES, EXACT_SECONDS * 1000L, 1.0))
+                            .search(start, goal, () -> false);
+                    log(out, String.format(Locale.ROOT, "%s %s→%s 厳密 %s 展開%d 値段%.0f %ds", box, start.toShortString(),
+                            goal.toShortString(), exact.termination(), exact.expandedNodes(),
+                            exact.complete() ? ProgressiveWalk.cost(exact.steps()) : Double.NaN,
+                            (System.currentTimeMillis() - t0) / 1000));
+                    if (EXACT_ONLY) {
+                        continue;
+                    }
+                }
                 LossBook book = TRUTH ? new LossBook(cells, start, goal) : null;
                 Function<BlockPos, CostToGo> guide = guide(cells, dim, start, goal, sampled,
                         PERFECT_FAR && book != null ? book.truth : null);

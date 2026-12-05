@@ -16,6 +16,7 @@ import net.minecraft.world.level.Level;
 //? if >=1.17 {
 import net.minecraft.world.level.LevelHeightAccessor;
 //?}
+import net.prason.xaeronav.util.PackedXZ;
 import net.prason.xaeronav.pathfinding.astar.CostToGo;
 import net.prason.xaeronav.pathfinding.astar.Heuristic;
 import net.prason.xaeronav.pathfinding.coarse.VoxelCostToGo;
@@ -115,6 +116,13 @@ final class NetherVoxelGuide {
      * 覚えている量は歩いても際限なく増えない。
      */
     private final LongOpenHashSet rememberedFloors = new LongOpenHashSet();
+
+    /**
+     * 地図がタイルを持っていたチャンク（{@link PackedXZ#pack}したチャンク座標）。床と同じく覚えておく——
+     * 読むレイヤーが振れて今回たまたまタイルが無かったチャンクを「地図に無い」と見ると、そこだけ安くなる。
+     * 地図に無いチャンクは格子で安めに見る（{@link VoxelTerrain#markUnknown}）。
+     */
+    private final LongOpenHashSet rememberedChunks = new LongOpenHashSet();
 
     /**
      * 1回の読みで見えた床を全部覚えつつ、Yの範囲も測る。範囲は{@link #rememberFloors}で
@@ -275,7 +283,7 @@ final class NetherVoxelGuide {
         forgetOutside(key, minX, minZ, sizeX, sizeZ);
         FloorRange range = new FloorRange(rememberedFloors);
         int floors = XaeroMapReader.forEachCaveFloor(minX, minZ, sizeX, sizeZ, referenceY,
-                SAMPLE_STEP, range);
+                SAMPLE_STEP, range, rememberedChunks::add);
         if (floors == 0 && rememberedFloors.isEmpty()) {
             // この範囲の地図をXaeroがまだ持っていない。床が1枚も無い格子から作る表は
             // 直線距離を一定倍しただけのもので、幾何ヒューリスティックと同じことしか言わない
@@ -297,11 +305,15 @@ final class NetherVoxelGuide {
         }
         long read = MonotonicTime.millis() - began;
         int rememberedCount = rememberedFloors.size();
+        // 組み立ては別スレッドなので、次の読みで書き換わる集合を渡さない
+        LongOpenHashSet mappedChunks = new LongOpenHashSet(rememberedChunks);
 
         building = true;
         long myGeneration = generation.incrementAndGet();
-        CompletableFuture.supplyAsync(() ->
-                        VoxelCostToGo.build(terrain, goal, () -> generation.get() != myGeneration), worker)
+        CompletableFuture.supplyAsync(() -> {
+                    terrain.markUnknown(mappedChunks::contains);
+                    return VoxelCostToGo.build(terrain, goal, () -> generation.get() != myGeneration);
+                }, worker)
                 .whenComplete((guide, error) -> Minecraft.getInstance().execute(() -> {
                     if (generation.get() != myGeneration) {
                         return;
@@ -340,7 +352,17 @@ final class NetherVoxelGuide {
     private void forgetOutside(Key key, int minX, int minZ, int sizeX, int sizeZ) {
         if (!key.equals(floorRangeKey)) {
             rememberedFloors.clear();
+            rememberedChunks.clear();
             return;
+        }
+        LongIterator chunks = rememberedChunks.iterator();
+        while (chunks.hasNext()) {
+            long chunk = chunks.nextLong();
+            int x = PackedXZ.x(chunk);
+            int z = PackedXZ.z(chunk);
+            if (x < minX >> 4 || x > (minX + sizeX - 1) >> 4 || z < minZ >> 4 || z > (minZ + sizeZ - 1) >> 4) {
+                chunks.remove();
+            }
         }
         LongIterator floors = rememberedFloors.iterator();
         while (floors.hasNext()) {
