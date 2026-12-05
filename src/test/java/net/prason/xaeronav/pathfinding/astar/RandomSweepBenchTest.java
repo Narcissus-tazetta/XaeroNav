@@ -21,6 +21,9 @@ import org.junit.jupiter.api.Test;
 
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.coarse.CoarseMap;
+import net.prason.xaeronav.pathfinding.corridor.SurfaceCostToGo;
+import net.prason.xaeronav.pathfinding.corridor.SurfaceGrid;
+import net.prason.xaeronav.pathfinding.corridor.SurfaceGridBuilder;
 import net.prason.xaeronav.pathfinding.cost.ActionCosts;
 import net.prason.xaeronav.pathfinding.coarse.CoarseMapBuilder;
 import net.prason.xaeronav.pathfinding.coarse.CoarseRouter;
@@ -196,6 +199,7 @@ public class RandomSweepBenchTest {
                     }
                 }
                 LossBook book = TRUTH ? new LossBook(cells, start, goal) : null;
+                SURFACE_CACHE.clear();
                 Function<BlockPos, CostToGo> guide = guide(cells, dim, start, goal, sampled,
                         PERFECT_FAR && book != null ? book.truth : null);
                 int[] unguided = {0};
@@ -377,7 +381,26 @@ public class RandomSweepBenchTest {
         CoarseMap map = UNKNOWN_MAP && sampled != null ? new CoarseMapBuilder(sampled.minChunkX(), sampled.minChunkZ(),
                 sampled.chunksX(), sampled.chunksZ()).build() : sampled;
         FarField fixedFar = switch (dim) {
-            case OVERWORLD -> layer1Far(CoarseRouter.farEstimate(map, goal, false, CoarseRouter.BridgePolicy.BRIDGE));
+            case OVERWORLD -> {
+                if (SURFACE_GRID) {
+                    if (surfaceOf == null || !surfaceBounds.equals(cells.bounds())) {
+                        long t0 = System.currentTimeMillis();
+                        surfaceOf = surfaceGridOf(cells);
+                        surfaceBounds = cells.bounds();
+                        System.out.println("地表の読み取り " + (System.currentTimeMillis() - t0) + "ms");
+                    }
+                    long t0 = System.currentTimeMillis();
+                    SurfaceGrid window = surfaceWindow(UNKNOWN_MAP ? null : surfaceOf, start, goal);
+                    CostToGo grid = window == null ? null
+                            : SurfaceCostToGo.solve(window, goal, () -> false);
+                    System.out.println("地表格子の解き " + (System.currentTimeMillis() - t0) + "ms");
+                    if (grid != null) {
+                        yield layer1Far(grid);
+                    }
+                }
+                CostToGo layer1 = CoarseRouter.farEstimate(map, goal, false, CoarseRouter.BridgePolicy.BRIDGE);
+                yield layer1Far(FAR_SCALE == 1.0 ? layer1 : (x, y, z) -> FAR_SCALE * layer1.estimate(x, y, z));
+            }
             case END -> FarField.straightLineTo(goal, CoarseRouter.unknownMultiplier(map));
             case NETHER -> null;
         };
@@ -426,6 +449,30 @@ public class RandomSweepBenchTest {
                 }
             } else if (dim == Dim.OVERWORLD) {
                 graph.floorBelow(player.getY());
+                if (perfect instanceof WindowField truth && SURFACE_FAR) {
+                    // 地図で分かる地表だけが完璧なときの上限: 列の地表の真値＋地表までの登り（層1と同じ単価）
+                    FarField layer1 = fixedFar;
+                    far = FarField.of((x, y, z) -> {
+                        if (Math.abs(x - truth.centerX()) >= truth.radius() - 2 || Math.abs(z - truth.centerZ()) >= truth.radius() - 2) {
+                            return layer1.at(x, y, z);
+                        }
+                        long column = (long) x << 32 | (z & 0xFFFFFFFFL);
+                        double[] surface = SURFACE_CACHE.computeIfAbsent(column, k -> surfaceTruth(cells, truth, x, z));
+                        if (!Double.isFinite(surface[1])) {
+                            return Double.POSITIVE_INFINITY;
+                        }
+                        return surface[1] + Math.max(0, surface[0] - y) * CLIMB_RATE;
+                    });
+                } else if (perfect instanceof WindowField truth) {
+                    FarField layer1 = fixedFar;
+                    far = FarField.of((x, y, z) -> {
+                        if (Math.abs(x - truth.centerX()) < truth.radius() - 2 && Math.abs(z - truth.centerZ()) < truth.radius() - 2) {
+                            double exact = truth.exact(x, y, z);
+                            return Double.isFinite(exact) ? exact : Double.POSITIVE_INFINITY;
+                        }
+                        return layer1.at(x, y, z);
+                    });
+                }
             }
             if (dim == Dim.END) {
                 far = FarField.forwardOf(far, player.getX(), player.getY(), player.getZ());
@@ -648,6 +695,86 @@ public class RandomSweepBenchTest {
                 known.add(((long) cx << 32) | (cz & 0xFFFFFFFFL));
             }
         }
+    }
+
+    private static final boolean SURFACE_FAR = Boolean.getBoolean("xaeronav.perfectFarSurface");
+    private static final boolean SURFACE_GRID = Boolean.getBoolean("xaeronav.surfaceGridFar");
+    private static SurfaceGrid surfaceOf;
+    private static SearchBounds surfaceBounds;
+    private static final double CLIMB_RATE = Double.parseDouble(System.getProperty("xaeronav.climbRate",
+            String.valueOf(ActionCosts.ASCEND_ONE_BLOCK - ActionCosts.SPRINT_ONE_BLOCK)));
+    private static final java.util.Map<Long, double[]> SURFACE_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 列の地表（最上面の固体か水の1つ上）の高さと、そこでの真値。 */
+    private static double[] surfaceTruth(FakeCells cells, WindowField truth, int x, int z) {
+        int top = cells.bounds().maxY();
+        int y = top;
+        while (y > cells.bounds().minY() && CellData.passableEmpty(cells.cell(x, y, z))) {
+            y--;
+        }
+        int stand = y + 1;
+        double best = Double.POSITIVE_INFINITY;
+        for (int dy = -1; dy <= 2; dy++) {
+            double v = truth.exact(x, stand + dy, z);
+            if (Double.isFinite(v)) {
+                best = Math.min(best, v);
+            }
+        }
+        return new double[] {stand, best};
+    }
+
+    /** Xaeroの地表レイヤーが持つのと同じ情報（列ごとの最上面の陸・水・溶岩）。 */
+    private static SurfaceGrid surfaceGridOf(FakeCells cells) {
+        SearchBounds b = cells.bounds();
+        SurfaceGridBuilder builder = new SurfaceGridBuilder(b.minX(), b.minZ(), b.maxX() - b.minX() + 1, b.maxZ() - b.minZ() + 1);
+        for (int z = b.minZ(); z <= b.maxZ(); z++) {
+            for (int x = b.minX(); x <= b.maxX(); x++) {
+                int y = b.maxY();
+                long cell = cells.cell(x, y, z);
+                while (y > b.minY() && CellData.passableEmpty(cell)) {
+                    y--;
+                    cell = cells.cell(x, y, z);
+                }
+                if (CellData.passableEmpty(cell)) {
+                    continue;
+                }
+                if (CellData.water(cell)) {
+                    int bottom = y;
+                    while (bottom > b.minY() && CellData.water(cells.cell(x, bottom - 1, z))) {
+                        bottom--;
+                    }
+                    builder.put(x, z, CoarseMap.WATER, bottom - 1, y);
+                } else if (CellData.lava(cell)) {
+                    builder.put(x, z, CoarseMap.LAVA, y);
+                } else {
+                    builder.put(x, z, CoarseMap.LAND, y);
+                }
+            }
+        }
+        return builder.build();
+    }
+
+    /** 本番の{@code CoarseRoutes#solveSurfaceFar}と同じ範囲（始点と目的地の箱＋256、1辺2048まで）。{@code full}がnullなら空の地図。 */
+    private static SurfaceGrid surfaceWindow(SurfaceGrid full, BlockPos start, BlockPos goal) {
+        int minX = Math.min(start.getX(), goal.getX()) - 256;
+        int minZ = Math.min(start.getZ(), goal.getZ()) - 256;
+        int sizeX = Math.abs(start.getX() - goal.getX()) + 1 + 512;
+        int sizeZ = Math.abs(start.getZ() - goal.getZ()) + 1 + 512;
+        if (sizeX > 2048 || sizeZ > 2048) {
+            return null;
+        }
+        SurfaceGridBuilder builder = new SurfaceGridBuilder(minX, minZ, sizeX, sizeZ);
+        if (full != null) {
+            for (int z = minZ; z < minZ + sizeZ; z++) {
+                for (int x = minX; x < minX + sizeX; x++) {
+                    byte kind = full.kindAt(x, z);
+                    if (kind != CoarseMap.NO_DATA) {
+                        builder.put(x, z, kind, full.groundHeightAt(x, z), full.surfaceHeightAt(x, z));
+                    }
+                }
+            }
+        }
+        return builder.build();
     }
 
     private static FarField layer1Far(CostToGo estimate) {

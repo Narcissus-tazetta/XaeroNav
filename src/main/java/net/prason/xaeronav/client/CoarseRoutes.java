@@ -10,7 +10,10 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
+import net.prason.xaeronav.pathfinding.astar.CostToGo;
 import net.prason.xaeronav.pathfinding.astar.PathStep;
 import net.prason.xaeronav.pathfinding.async.PathfindingExecutor;
 import net.prason.xaeronav.pathfinding.coarse.CoarseMap;
@@ -18,6 +21,8 @@ import net.prason.xaeronav.pathfinding.coarse.CoarseRides;
 import net.prason.xaeronav.pathfinding.coarse.CoarseRouter;
 import net.prason.xaeronav.pathfinding.corridor.CorridorLegSolver;
 import net.prason.xaeronav.pathfinding.corridor.CorridorWaypoints;
+import net.prason.xaeronav.pathfinding.corridor.SurfaceCostToGo;
+import net.prason.xaeronav.pathfinding.corridor.SurfaceGrid;
 import net.prason.xaeronav.util.ChangeGate;
 import net.prason.xaeronav.util.DaemonThreads;
 import net.prason.xaeronav.util.MonotonicTime;
@@ -64,6 +69,17 @@ final class CoarseRoutes {
 
     private static final ChangeGate<Boolean> slowMapReadGate = new ChangeGate<>();
 
+    private static final ChangeGate<Boolean> slowSurfaceReadGate = new ChangeGate<>();
+
+    /** 地上の窓の外の推定（{@link SurfaceCostToGo}）を解く範囲の、始点と目的地の外接箱からの余白（ブロック）。 */
+    private static final int SURFACE_FAR_MARGIN_BLOCKS = 256;
+
+    /**
+     * 地上の窓の外の推定を解く範囲の1辺の上限（ブロック）。超えたら層1のまま。2048四方で配列は約40MB、解くのは開発機で約0.7秒。
+     * 低スペック機（2GBヒープ）でも余裕のある大きさに留める。
+     */
+    private static final int SURFACE_FAR_MAX_SPAN_BLOCKS = 2048;
+
     /**
      * 層2廊下で精緻化したwaypoint列を間引く最小間隔（ブロック）。層2はブロック単位の点列を返すため、
      * 間引かないとHUDの「長距離ルート N/M」やwaypoint数が層1の頃と比べて桁違いに増える。
@@ -96,6 +112,10 @@ final class CoarseRoutes {
     // 最後に読んだ長距離ルートの地図。窓の外の推定（航法グラフ）はルートを解き終わるのを待たずにこれを使う——
     // 待つと、目的地を決めた直後に組む航法グラフが窓の外を幾何下限で見積もってしまう
     private volatile @Nullable CoarseMapForGoal latestCoarseMap;
+    // 最後に解いた地上の窓の外の推定。層1より正確なので、解けたら窓の外はこちらを使う（PathfindingState#goalGuide）
+    private volatile @Nullable SurfaceFarForGoal latestSurfaceFar;
+    // 解いている地上の窓の外の推定。新しい地図を読んだら古い解きは打ち切る（ワーカーが打ち切りの判定に読む）
+    private volatile @Nullable SurfaceFarSolve solvingSurfaceFar;
     // 地図の読み込み待ちで引き直す前の長距離ルート。次に採用したときに前後を比べてログに出す。クライアントスレッドだけが触る
     private @Nullable CoarseRoute mapRetryBefore;
     // 地図の読み込み待ちで引き直す番（COARSE_MAP_RETRY_INTERVAL_MILLIS）。クライアントスレッドだけが触る
@@ -158,6 +178,12 @@ final class CoarseRoutes {
     @Nullable CoarseMap mapFor(BlockPos goal) {
         CoarseMapForGoal latestMap = latestCoarseMap;
         return latestMap != null && latestMap.goal().equals(goal) ? latestMap.map() : null;
+    }
+
+    /** 最後に解いた{@code goal}向けの地上の窓の外の推定。まだ解けていない・対象外なら{@code null}。 */
+    @Nullable CostToGo surfaceFarFor(BlockPos goal) {
+        SurfaceFarForGoal latest = latestSurfaceFar;
+        return latest != null && latest.goal().equals(goal) ? latest.far() : null;
     }
 
     /**
@@ -242,6 +268,10 @@ final class CoarseRoutes {
         if (latestMap != null) {
             latestCoarseMap = new CoarseMapForGoal(resolved, latestMap.map());
         }
+        SurfaceFarForGoal latestSurface = latestSurfaceFar;
+        if (latestSurface != null) {
+            latestSurfaceFar = new SurfaceFarForGoal(resolved, latestSurface.far());
+        }
         // 解いている最中の長距離ルートは古い目的地のもの。次の再計算で引き直す
         solvingCoarse = null;
     }
@@ -255,6 +285,8 @@ final class CoarseRoutes {
         pendingRefinedRouteReady = null;
         solvingCoarse = null;
         latestCoarseMap = null;
+        latestSurfaceFar = null;
+        solvingSurfaceFar = null;
         mapRetryBefore = null;
         coarseMapRetryAfterMillis = 0L;
         coarseMapRetries = 0;
@@ -351,7 +383,60 @@ final class CoarseRoutes {
         CoarseRead read = readCoarseMap(start, currentGoal);
         latestCoarseMap = read.map() == null ? null : new CoarseMapForGoal(currentGoal, read.map());
         coarseMapRetryAfterMillis = MonotonicTime.millis() + COARSE_MAP_RETRY_INTERVAL_MILLIS;
+        if (read.map() != null) {
+            TickLaps.measure("surface far read", () -> solveSurfaceFar(start, currentGoal));
+        }
         return read;
+    }
+
+    /**
+     * 地上（天井が無く、ジ・エンドでもない次元）で、地表をブロック解像度で読み（メインスレッド）、窓の外の推定を
+     * {@link #coarseExecutor}で解く。範囲が{@link #SURFACE_FAR_MAX_SPAN_BLOCKS}を超えたら解かず、窓の外は層1のまま。
+     */
+    private void solveSurfaceFar(BlockPos start, BlockPos goal) {
+        Level level = Minecraft.getInstance().level;
+        if (level == null || level.dimensionType().hasCeiling() || level.dimension() == Level.END) {
+            return;
+        }
+        int minX = Math.min(start.getX(), goal.getX()) - SURFACE_FAR_MARGIN_BLOCKS;
+        int minZ = Math.min(start.getZ(), goal.getZ()) - SURFACE_FAR_MARGIN_BLOCKS;
+        int sizeX = Math.max(start.getX(), goal.getX()) + SURFACE_FAR_MARGIN_BLOCKS - minX + 1;
+        int sizeZ = Math.max(start.getZ(), goal.getZ()) + SURFACE_FAR_MARGIN_BLOCKS - minZ + 1;
+        if (sizeX > SURFACE_FAR_MAX_SPAN_BLOCKS || sizeZ > SURFACE_FAR_MAX_SPAN_BLOCKS) {
+            LOGGER.debug("XaeroNav: surface far skipped, {}x{} blocks is over {}; the layer 1 estimate stays",
+                    sizeX, sizeZ, SURFACE_FAR_MAX_SPAN_BLOCKS);
+            return;
+        }
+        long readStart = MonotonicTime.millis();
+        SurfaceGrid grid = XaeroMapReader.readSurfaceLayerDetailed(minX, minZ, sizeX, sizeZ);
+        long readMillis = MonotonicTime.millis() - readStart;
+        if (readMillis > SLOW_MAP_READ_THRESHOLD_MILLIS
+                && slowSurfaceReadGate.changed(true, MonotonicTime.millis(), SLOW_MAP_READ_LOG_INTERVAL_MILLIS)) {
+            LOGGER.warn("XaeroNav: slow surface far map read ({}ms > {}ms, {}x{} blocks)",
+                    readMillis, SLOW_MAP_READ_THRESHOLD_MILLIS, sizeX, sizeZ);
+        }
+        SurfaceFarSolve solve = new SurfaceFarSolve(goal);
+        solvingSurfaceFar = solve;
+        CompletableFuture.supplyAsync(() -> {
+                    long solveStart = MonotonicTime.millis();
+                    SurfaceCostToGo far = SurfaceCostToGo.solve(grid, goal, () -> solvingSurfaceFar != solve);
+                    LOGGER.debug("XaeroNav: surface far ({}x{} blocks, read={}ms, solve={}ms{})", sizeX, sizeZ,
+                            readMillis, MonotonicTime.millis() - solveStart, far == null ? ", superseded" : "");
+                    return far;
+                }, coarseExecutor)
+                .whenComplete((far, error) -> onMainThread.accept(() -> {
+                    if (solvingSurfaceFar != solve) {
+                        return;
+                    }
+                    solvingSurfaceFar = null;
+                    if (error != null) {
+                        LOGGER.error("XaeroNav: failed to compute the surface far estimate", error);
+                        return;
+                    }
+                    if (far != null) {
+                        latestSurfaceFar = new SurfaceFarForGoal(goal, far);
+                    }
+                }));
     }
 
     /** 解いたルートを今のルートにする。メインスレッド専用。地図を読まずに状態だけを確かめるテストからも呼ぶ。 */
@@ -603,6 +688,14 @@ final class CoarseRoutes {
 
     /** 長距離ルートの地図と、それを読んだときの目的地。 */
     private record CoarseMapForGoal(BlockPos goal, CoarseMap map) {
+    }
+
+    /** 地上の窓の外の推定と、それを解いたときの目的地。 */
+    private record SurfaceFarForGoal(BlockPos goal, CostToGo far) {
+    }
+
+    /** 解いている地上の窓の外の推定の要求（{@link #solvingSurfaceFar}）。同一インスタンスで照合する。 */
+    private record SurfaceFarSolve(BlockPos goal) {
     }
 
     /** バックグラウンドで解いている長距離ルートの要求（{@link #solvingCoarse}）。 */

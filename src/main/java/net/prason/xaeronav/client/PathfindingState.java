@@ -2687,9 +2687,16 @@ public final class PathfindingState {
                         map == null ? currentGoal : map, () -> FarField.straightLineTo(currentGoal, scale), true, false);
             } else {
                 CoarseRides rides = longRouteRides();
-                far = map == null ? null
-                        : new NavGraphGuide.Far("layer 1", layer1Source(map, rides),
-                                () -> layer1Far(map, currentGoal, rides), false, false);
+                // 地表を解いた推定はトロッコの線路を知らない。トロッコを持っていて覚えた線路がある回は層1のまま
+                CostToGo surface = rides.network().isEmpty() ? coarseRoutes.surfaceFarFor(currentGoal) : null;
+                if (surface != null) {
+                    far = new NavGraphGuide.Far("surface grid", surface,
+                            () -> FarField.byGoal(FarField.of(surface), FarField.UNKNOWN), false, false);
+                } else {
+                    far = map == null ? null
+                            : new NavGraphGuide.Far("layer 1", layer1Source(map, rides),
+                                    () -> layer1Far(map, currentGoal, rides), false, false);
+                }
             }
         }
         WindowField field = TickLaps.measure("nav graph start",

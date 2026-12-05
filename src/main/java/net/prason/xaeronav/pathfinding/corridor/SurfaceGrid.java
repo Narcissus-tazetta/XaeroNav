@@ -34,6 +34,22 @@ public final class SurfaceGrid {
         this.surfaceHeight = surfaceHeight;
     }
 
+    public int minX() {
+        return minX;
+    }
+
+    public int minZ() {
+        return minZ;
+    }
+
+    public int sizeX() {
+        return sizeX;
+    }
+
+    public int sizeZ() {
+        return sizeZ;
+    }
+
     public boolean containsColumn(int x, int z) {
         int localX = x - minX;
         int localZ = z - minZ;
