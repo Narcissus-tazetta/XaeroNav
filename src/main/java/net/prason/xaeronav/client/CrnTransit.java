@@ -94,7 +94,7 @@ final class CrnTransit implements TransitProvider {
                     int x = station.getX() + dx;
                     int y = station.getY() + dy;
                     int z = station.getZ() + dz;
-                    if (!PathfindingState.standableAt(level, x, y, z) || createTrack(level, x, y, z)
+                    if (!GoalSpot.standableAt(level, x, y, z) || createTrack(level, x, y, z)
                             || createTrack(level, x, y - 1, z)) {
                         continue;
                     }

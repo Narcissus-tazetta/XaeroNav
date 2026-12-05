@@ -236,7 +236,7 @@ final class LegPreview {
         previewRequest = new PreviewRequest(from, next, player.blockPosition());
         int renderRadius = ClientCompat.renderDistance(Minecraft.getInstance().options) * 16;
         BlockPos target = level.getChunkSource().getChunkNow(next.getX() >> 4, next.getZ() >> 4) != null
-                ? PathfindingState.resolveGoalStandable(level, next) : next;
+                ? GoalSpot.resolveGoalStandable(level, next) : next;
         NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning();
         SearchBounds bounds = SearchBounds.around(level, from, target, tuning.searchHorizontalMargin(),
                 PathfindingState.verticalSearchMargin(level, false), renderRadius);

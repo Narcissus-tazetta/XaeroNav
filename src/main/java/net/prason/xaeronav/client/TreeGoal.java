@@ -68,7 +68,7 @@ final class TreeGoal {
             if (canopy(state) || CellData.occupiableWithoutDigging(CellData.flagsOf(state))) {
                 continue;
             }
-            return PathfindingState.standableAt(level, x, y + 1, z) ? new BlockPos(x, y + 1, z) : null;
+            return GoalSpot.standableAt(level, x, y + 1, z) ? new BlockPos(x, y + 1, z) : null;
         }
         return null;
     }

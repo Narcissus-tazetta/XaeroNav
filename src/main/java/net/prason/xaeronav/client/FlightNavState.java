@@ -42,6 +42,7 @@ import net.prason.xaeronav.pathfinding.world.MovementOptions;
 import net.prason.xaeronav.pathfinding.world.SearchBounds;
 import net.prason.xaeronav.util.GameCompat;
 import net.prason.xaeronav.util.DaemonThreads;
+import net.prason.xaeronav.util.BlockDistance;
 
 /**
  * エリトラで滑空している間の案内。3D空中経路（太線）と、その先を繋ぐ中間目標の点線を持つ。
@@ -659,7 +660,7 @@ final class FlightNavState {
             return;
         }
 
-        if (horizontalDistance(player.position(), currentGoal) < bestRerouteDistance - REROUTE_PROGRESS_BLOCKS) {
+        if (BlockDistance.horizontalToCenter(player.position(), currentGoal) < bestRerouteDistance - REROUTE_PROGRESS_BLOCKS) {
             reroute(level, player, currentGoal, source, renderRadius);
             return;
         }
@@ -787,7 +788,7 @@ final class FlightNavState {
      * （{@link #REROUTE_PROGRESS_BLOCKS}参照）。そこまでの線は残すので、いま辿っている手前は描き変わらない。
      */
     private void reroute(Level level, Player player, BlockPos currentGoal, FlightRoute source, int renderRadius) {
-        bestRerouteDistance = horizontalDistance(player.position(), currentGoal);
+        bestRerouteDistance = BlockDistance.horizontalToCenter(player.position(), currentGoal);
         int segment = FlightProgress.INSTANCE.segmentFor(source);
         List<Vec3> kept = keptAhead(source, segment, player.position(), REROUTE_KEEP_BLOCKS);
         Vec3 start = kept.get(kept.size() - 1);
@@ -888,10 +889,6 @@ final class FlightNavState {
             previous = next;
         }
         return result;
-    }
-
-    private static double horizontalDistance(Vec3 point, BlockPos goal) {
-        return Math.hypot(goal.getX() + 0.5 - point.x, goal.getZ() + 0.5 - point.z);
     }
 
     /**

@@ -173,7 +173,7 @@ final class DetailTargets {
         // クラスのロード自体が落ちる（この関数はmapPresent()がfalseの経路からも呼ばれる）。
         // 補間したYのまま渡してよい——探索側の{@code StanceFinder#resolveGoal}が同じ柱で
         // 実際に立てる高さへ寄せ直す
-        BlockPos resolved = XaeroPresence.mapPresent() ? PathfindingState.resolveWaypointOnSurface(aim) : aim;
+        BlockPos resolved = XaeroPresence.mapPresent() ? GoalSpot.resolveWaypointOnSurface(aim) : aim;
         return new DetailTarget(resolved, -1, INTERPOLATED_GOAL_RADIUS_BLOCKS);
     }
 
@@ -307,7 +307,7 @@ final class DetailTargets {
         // （未通過ぶんだけを描く）もずれない
         boolean interpolated = distance > reach;
         BlockPos target = interpolated ? pointAlongRoute(start, waypoints, routeFrom, farthestIndex, reach) : aim;
-        return new DetailTarget(PathfindingState.resolveWaypointOnSurface(target), farthestIndex,
+        return new DetailTarget(GoalSpot.resolveWaypointOnSurface(target), farthestIndex,
                 interpolated ? INTERPOLATED_GOAL_RADIUS_BLOCKS : WAYPOINT_GOAL_RADIUS_BLOCKS);
     }
 

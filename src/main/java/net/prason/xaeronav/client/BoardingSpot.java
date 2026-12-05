@@ -34,7 +34,7 @@ final class BoardingSpot {
                     int x = railMiddle.getX() + dx;
                     int y = railMiddle.getY() + dy;
                     int z = railMiddle.getZ() + dz;
-                    if (!PathfindingState.standableAt(level, x, y, z)) {
+                    if (!GoalSpot.standableAt(level, x, y, z)) {
                         continue;
                     }
                     int kind = platformBlock(level, x, y - 1, z) ? 0 : dy > 0 ? 1 : 2;

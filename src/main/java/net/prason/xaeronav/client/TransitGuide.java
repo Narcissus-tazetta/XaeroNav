@@ -19,6 +19,7 @@ import net.prason.xaeronav.transit.Itinerary;
 import net.prason.xaeronav.transit.TransitOutcome;
 import net.prason.xaeronav.util.GameCompat;
 import net.prason.xaeronav.util.MonotonicTime;
+import net.prason.xaeronav.util.BlockDistance;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -193,7 +194,7 @@ public final class TransitGuide {
         }
         settleTicks = 0;
         askedFor = leg;
-        if (horizontalDistance(mc.player, leg) < MIN_BLOCKS) {
+        if (BlockDistance.horizontalToCenter(mc.player.position(), leg) < MIN_BLOCKS) {
             return;
         }
         if (ask(mc, Purpose.OFFER, leg)) {
@@ -227,7 +228,7 @@ public final class TransitGuide {
             toIdle();
             return;
         }
-        if (horizontalDistance(mc.player, spot) > LEFT_PLATFORM_BLOCKS) {
+        if (BlockDistance.horizontalToCenter(mc.player.position(), spot) > LEFT_PLATFORM_BLOCKS) {
             state.detour(spot);
             phase = Phase.TO_PLATFORM;
             return;
@@ -531,7 +532,7 @@ public final class TransitGuide {
                 Itinerary.Ride ride = planned.first();
                 out.add(TextCompat.translatable("hud.xaeronav.transit_riding", ride.routeName(), ride.toStation()), true);
                 out.add(TextCompat.translatable("hud.xaeronav.transit_alight_distance",
-                        (int) Math.round(horizontalDistance(mc.player, ride.alight()))), false);
+                        (int) Math.round(BlockDistance.horizontalToCenter(mc.player.position(), ride.alight()))), false);
                 if (planned.rides().size() > 1) {
                     out.add(TextCompat.translatable("hud.xaeronav.transit_then",
                             planned.rides().get(1).routeName()), false);
@@ -559,9 +560,5 @@ public final class TransitGuide {
         if (seconds > 0) {
             out.add(TextCompat.translatable("hud.xaeronav.transit_departs_in", NavHud.time((int) seconds)), false);
         }
-    }
-
-    private static double horizontalDistance(Player player, BlockPos pos) {
-        return Math.hypot(pos.getX() + 0.5 - player.getX(), pos.getZ() + 0.5 - player.getZ());
     }
 }

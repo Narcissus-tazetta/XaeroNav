@@ -27,6 +27,7 @@ import net.prason.xaeronav.pathfinding.astar.PathStep;
 import net.prason.xaeronav.pathfinding.flight.FlightRoute;
 import net.prason.xaeronav.xaero.XaeroHookHealth;
 import net.prason.xaeronav.util.GameCompat;
+import net.prason.xaeronav.util.BlockDistance;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -528,8 +529,7 @@ public final class NavHud {
     }
 
     private static int horizontalDistance(Minecraft mc, BlockPos target) {
-        return (int) Math.round(Math.hypot(target.getX() + 0.5 - mc.player.getX(),
-                target.getZ() + 0.5 - mc.player.getZ()));
+        return (int) Math.round(BlockDistance.horizontalToCenter(mc.player.position(), target));
     }
 
     /** 目的地までの直線距離。経路が出せないときでも、せめて遠いのか近いのかは分かるようにする。 */

@@ -108,7 +108,7 @@ class NetherCaveLayerSlabReproTest {
      * その中間目標のYの近くに、実地形で立てる場所があるか。
      *
      * <p><b>セル（チャンク）全体で見る。</b>中間目標はチャンク解像度の代表点でしかなく、実機も
-     * {@code PathfindingState#resolveOnSurface}でチャンクの中の立てる場所へ寄せてから使う。
+     * {@code GoalSpot#resolveOnSurface}でチャンクの中の立てる場所へ寄せてから使う。
      * 指定された列だけを見ると、そのチャンクに床があっても「立てない」と判定してしまう。
      */
     private static boolean standableThere(FakeCells terrain, BlockPos waypoint) {
