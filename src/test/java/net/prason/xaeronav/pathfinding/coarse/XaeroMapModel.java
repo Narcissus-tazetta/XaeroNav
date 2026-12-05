@@ -10,6 +10,7 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.prason.xaeronav.pathfinding.world.CellData;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.pathfinding.world.SearchBounds;
+import net.prason.xaeronav.util.PackedXZ;
 import net.prason.xaeronav.xaero.XaeroMapReader;
 
 /**
@@ -116,6 +117,7 @@ public final class XaeroMapModel {
                                        int[] caveLayers, LongPredicate knownChunk) {
         VoxelTerrain terrain = VoxelTerrain.of(guideBox(start, goal, minY, maxY), true);
         scan(all, terrain.box(), caveLayers, knownChunk, terrain::markFloor);
+        terrain.markUnknown(key -> knownChunk.test(((long) PackedXZ.x(key) << 32) | (PackedXZ.z(key) & 0xFFFFFFFFL)));
         return VoxelCostToGo.build(terrain, goal, () -> false);
     }
 

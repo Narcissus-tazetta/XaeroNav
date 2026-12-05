@@ -1,6 +1,7 @@
 package net.prason.xaeronav.pathfinding.coarse;
 
 import java.util.Arrays;
+import java.util.function.LongPredicate;
 
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.core.BlockPos;
@@ -10,6 +11,7 @@ import net.minecraft.world.level.LevelHeightAccessor;
 /*import net.minecraft.world.level.Level;
 *///?}
 import net.prason.xaeronav.pathfinding.world.SearchBounds;
+import net.prason.xaeronav.util.PackedXZ;
 import net.prason.xaeronav.util.GameCompat;
 
 /**
@@ -29,6 +31,7 @@ import net.prason.xaeronav.util.GameCompat;
  * <p>セルの種別は3つで、<b>既定は{@link #OPEN}＝「床は知らない」</b>。{@link #OPEN}を壁にすると、
  * 地図の無い領域にある迂回路ごと消えて、ガイドが「行けない」としか言わなくなる。値段の付け方は
  * {@link VoxelCostToGo}側で、実費のまま使う（縮める・比を落とすは測って外してある）。
+ * 例外は地図がチャンクごと持っていない柱（{@link #markUnknown}）で、こちらは橋と疾走の間の値段にする。
  *
  * <p><b>この層の急所は{@link #boxFor}のY</b>。次元の全高で取ると、次元が中身より高い環境で
  * 岩盤天井より上の空きが格子の半分を占め、ガイドが「天井の上を橋で走る」道を描く。
@@ -113,6 +116,7 @@ public final class VoxelTerrain {
     private final int ny;
     private final int nz;
     private final byte[] kind;
+    private final boolean[] unknownColumn;
     private final LongArrayList floors = new LongArrayList();
     private int[] links;
     private int floorMarks;
@@ -125,6 +129,30 @@ public final class VoxelTerrain {
         this.ny = ny;
         this.nz = nz;
         this.kind = new byte[nx * ny * nz];
+        this.unknownColumn = new boolean[nx * nz];
+    }
+
+    /**
+     * 地図がチャンクごと持っていない柱に印を付ける（{@code knownChunk}のキーは{@link PackedXZ#pack}したチャンク座標）。
+     * 床を拾うのと同じ間隔で見るので、既知と未知のチャンクにまたがるセルは未知になる。
+     *
+     * <p>{@link #OPEN}は「床を知らない」で、地図が見た上で床が無い（空洞・溶岩の海の上）場所と、
+     * 地図がそもそも見ていない場所の両方を含む。後者まで橋の値段で見ると、初めて行くネザーでは
+     * 歩いた帯の外が全部「橋が要る」になり、ガイドが歩いた帯へ戻れと言い続ける（{@link VoxelCostToGo#UNKNOWN_PENALTY}）。
+     */
+    public void markUnknown(LongPredicate knownChunk) {
+        for (int x = box.minX(); x <= box.maxX(); x += FLOOR_SAMPLE_BLOCKS) {
+            for (int z = box.minZ(); z <= box.maxZ(); z += FLOOR_SAMPLE_BLOCKS) {
+                if (!knownChunk.test(PackedXZ.pack(x >> 4, z >> 4))) {
+                    unknownColumn[cellIndex(z, box.minZ()) * nx + cellIndex(x, box.minX())] = true;
+                }
+            }
+        }
+    }
+
+    /** 地図がチャンクごと持っていない柱のセルか（{@link #markUnknown}）。 */
+    boolean unknownAt(int index) {
+        return unknownColumn[index % (nx * nz)];
     }
 
     /**
@@ -359,7 +387,14 @@ public final class VoxelTerrain {
                 standable++;
             }
         }
-        return "floor=" + standable + ", lava=" + lava + ", air=" + (kind.length - lava - standable);
+        int unknownColumns = 0;
+        for (boolean unknown : unknownColumn) {
+            if (unknown) {
+                unknownColumns++;
+            }
+        }
+        return "floor=" + standable + ", lava=" + lava + ", air=" + (kind.length - lava - standable)
+                + ", unmapped columns=" + unknownColumns + "/" + unknownColumn.length;
     }
 
     /** ブロック座標が箱の中にあるか。 */
