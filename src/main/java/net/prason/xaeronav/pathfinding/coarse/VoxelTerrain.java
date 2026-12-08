@@ -117,6 +117,7 @@ public final class VoxelTerrain {
     private final int nz;
     private final byte[] kind;
     private final boolean[] unknownColumn;
+    private boolean[] unknownCell;
     private final LongArrayList floors = new LongArrayList();
     private int[] links;
     private int floorMarks;
@@ -150,9 +151,36 @@ public final class VoxelTerrain {
         }
     }
 
-    /** 地図がチャンクごと持っていない柱のセルか（{@link #markUnknown}）。 */
+    /** 柱{@code (x, z)}の高さ{@code y}を地図が記録しているか。 */
+    @FunctionalInterface
+    public interface Coverage {
+        boolean covers(int x, int y, int z);
+    }
+
+    /**
+     * 地図がある柱でも、記録している高さの外を未知にする（Xaeroの洞窟レイヤー1枚が持つのは30ブロックのスライスだけで、
+     * 歩いていない高さ帯は柱ごとに抜けている）。セルの中心の高さを床と同じ間隔の柱で見て、1本でも外れたら未知。
+     */
+    public void markUncovered(Coverage coverage) {
+        unknownCell = new boolean[kind.length];
+        for (int x = box.minX(); x <= box.maxX(); x += FLOOR_SAMPLE_BLOCKS) {
+            for (int z = box.minZ(); z <= box.maxZ(); z += FLOOR_SAMPLE_BLOCKS) {
+                int column = cellIndex(z, box.minZ()) * nx + cellIndex(x, box.minX());
+                if (unknownColumn[column]) {
+                    continue;
+                }
+                for (int j = 0; j < ny; j++) {
+                    if (!coverage.covers(x, box.minY() + j * cellBlocks + cellBlocks / 2, z)) {
+                        unknownCell[j * nx * nz + column] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /** 地図がチャンクごと持っていない柱のセルか（{@link #markUnknown}）、記録している高さの外か（{@link #markUncovered}）。 */
     boolean unknownAt(int index) {
-        return unknownColumn[index % (nx * nz)];
+        return unknownColumn[index % (nx * nz)] || unknownCell != null && unknownCell[index];
     }
 
     /**
@@ -393,8 +421,17 @@ public final class VoxelTerrain {
                 unknownColumns++;
             }
         }
+        int uncovered = 0;
+        if (unknownCell != null) {
+            for (boolean unknown : unknownCell) {
+                if (unknown) {
+                    uncovered++;
+                }
+            }
+        }
         return "floor=" + standable + ", lava=" + lava + ", air=" + (kind.length - lava - standable)
-                + ", unmapped columns=" + unknownColumns + "/" + unknownColumn.length;
+                + ", unmapped columns=" + unknownColumns + "/" + unknownColumn.length
+                + ", unrecorded heights=" + uncovered + "/" + kind.length;
     }
 
     /** ブロック座標が箱の中にあるか。 */

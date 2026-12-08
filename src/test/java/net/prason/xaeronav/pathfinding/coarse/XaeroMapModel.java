@@ -121,6 +121,92 @@ public final class XaeroMapModel {
         return VoxelCostToGo.build(terrain, goal, () -> false);
     }
 
+    /**
+     * 実機のXaeroと同じ書き方をした地図で組んだガイド。{@code caveStartsOf}はチャンク（キーは{@code x << 32 | z}）ごとに、
+     * レイヤー番号（{@code caveStart >> 4}）の位置へ最後に書いた{@code caveStart}を返す。{@code null}なら地図に無いチャンク、
+     * {@link Integer#MIN_VALUE}は書かれていないレイヤー。
+     *
+     * <p>1枚が持つのは{@code [caveStart + 1 - CAVE_MODE_DEPTH, caveStart]}を上から辿った最初の床だけ
+     * （{@code MapWriter#loadPixel}の洞窟モード）。溶岩は空気を挟まなくてもその場で記録される。
+     * 本番（{@code XaeroMapReader#forEachCaveFloor}）はメモリにある全レイヤーを読むので、ここも全部読む。
+     */
+    public static VoxelCostToGo guide(CellSource all, BlockPos start, BlockPos goal, int minY, int maxY,
+                                       java.util.function.LongFunction<int[]> caveStartsOf) {
+        // セルの粗さの効きを測る口（-Pxaeronav.voxelCell=4）。0なら本番と同じく箱の広さで決まる
+        int cell = Integer.getInteger("xaeronav.voxelCell", 0);
+        VoxelTerrain terrain = cell > 0 ? VoxelTerrain.of(guideBox(start, goal, minY, maxY), cell, true)
+                : VoxelTerrain.of(guideBox(start, goal, minY, maxY), true);
+        SearchBounds box = terrain.box();
+        SearchBounds world = all.bounds();
+        for (int x = Math.max(box.minX(), world.minX()); x <= Math.min(box.maxX(), world.maxX()); x += SAMPLE_STEP) {
+            for (int z = Math.max(box.minZ(), world.minZ()); z <= Math.min(box.maxZ(), world.maxZ()); z += SAMPLE_STEP) {
+                int[] starts = caveStartsOf.apply(((long) (x >> 4) << 32) | ((z >> 4) & 0xFFFFFFFFL));
+                if (starts == null) {
+                    continue;
+                }
+                for (int caveStart : starts) {
+                    if (caveStart != Integer.MIN_VALUE) {
+                        scanWritten(terrain::markFloor, all, world, x, z, caveStart);
+                    }
+                }
+            }
+        }
+        terrain.markUnknown(key -> caveStartsOf.apply(
+                ((long) PackedXZ.x(key) << 32) | (PackedXZ.z(key) & 0xFFFFFFFFL)) != null);
+        // 本番（NetherVoxelGuide）と同じく既定で入。-Pxaeronav.sliceUnknown=false で柱単位の旧扱い
+        if (Boolean.parseBoolean(System.getProperty("xaeronav.sliceUnknown", "true"))) {
+            terrain.markUncovered((x, y, z) -> {
+                int[] starts = caveStartsOf.apply(((long) (x >> 4) << 32) | ((z >> 4) & 0xFFFFFFFFL));
+                for (int caveStart : starts) {
+                    if (caveStart != Integer.MIN_VALUE && y <= caveStart && y > caveStart - CAVE_MODE_DEPTH) {
+                        return true;
+                    }
+                }
+                return false;
+            });
+        }
+        return VoxelCostToGo.build(terrain, goal, () -> false);
+    }
+
+    private static void scanWritten(XaeroMapReader.FloorVisitor visitor, CellSource all, SearchBounds world,
+                                     int x, int z, int caveStart) {
+        boolean airSeen = false;
+        int bottom = Math.max(caveStart + 1 - CAVE_MODE_DEPTH, world.minY());
+        for (int y = Math.min(caveStart, world.maxY()); y >= bottom; y--) {
+            long cell = all.cell(x, y, z);
+            if (!CellData.present(cell)) {
+                return;
+            }
+            if (CellData.lava(cell)) {
+                visitor.floor(x, z, y, true);
+                return;
+            }
+            if (CellData.passableEmpty(cell)) {
+                airSeen = true;
+                continue;
+            }
+            if (airSeen) {
+                visitor.floor(x, z, y, false);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Xaeroの{@code CaveStartCalculator#getCaving}: 頭の高さから上へ辿った最初の不透明ブロックと、足元+4の低い方。
+     * 頭上に何も無ければ地表扱い（洞窟レイヤーへは書かない）で、天井のあるネザーでは起きない。
+     */
+    public static int caveStart(CellSource all, BlockPos player) {
+        int head = player.getY() + 1;
+        for (int y = head; y <= all.bounds().maxY(); y++) {
+            long cell = all.cell(player.getX(), y, player.getZ());
+            if (CellData.present(cell) && !CellData.passableEmpty(cell) && !CellData.lava(cell) && !CellData.water(cell)) {
+                return Math.min(y, head + 3);
+            }
+        }
+        throw new IllegalStateException("頭上に天井が無い（ネザーの外？）: " + player.toShortString());
+    }
+
     /** 全チャンクが訪問済みとしたときの床。 */
     public static void fill(VoxelTerrain terrain, CellSource all) {
         fill(terrain, all, 1.0, 0L);

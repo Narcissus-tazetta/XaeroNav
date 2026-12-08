@@ -8,7 +8,6 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.function.LongConsumer;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.tags.FluidTags;
@@ -376,6 +375,21 @@ public final class XaeroMapReader {
         return builder.build();
     }
 
+    /**
+     * 1枚のタイルが記録している高さ。洞窟レイヤーのタイルは{@code caveStart}から{@code CAVE_MODE_DEPTH}ぶん下までの
+     * スライスしか見ていないので、その外の高さについて地図は何も知らない。
+     */
+    @FunctionalInterface
+    public interface SliceVisitor {
+
+        /**
+         * @param chunk  {@link PackedXZ#pack}したチャンク座標
+         * @param top    記録している最も高いY。柱を全部見たタイルなら{@link Integer#MAX_VALUE}
+         * @param bottom 記録している最も低いY。柱を全部見たタイルなら{@link Integer#MIN_VALUE}
+         */
+        void slice(long chunk, int top, int bottom);
+    }
+
     /** {@link #forEachCaveFloor}が1本の柱について報告する床。 */
     @FunctionalInterface
     public interface FloorVisitor {
@@ -402,12 +416,12 @@ public final class XaeroMapReader {
      * <p><b>メインスレッド専用。</b>Xaeroのリージョン構造を触る。
      *
      * @param step 何ブロックおきに見るか。格子のセル辺の半分にすると、1セルにつき数点が入る
-     * @param mappedChunk どれかのレイヤーにタイルがあったチャンク（{@link PackedXZ#pack}したチャンク座標）。
+     * @param mappedSlice タイルがあったチャンクと、そのタイルが記録している高さの範囲（タイルごとに1回）。
      *                    床が1枚も無くても呼ぶ——地図が見た上で床が無い場所と、見ていない場所を分けるため
      * @return 報告した床の数。0なら、この範囲の地図をXaeroがまだ持っていない
      */
     public static int forEachCaveFloor(int minBlockX, int minBlockZ, int sizeX, int sizeZ,
-                                        int referenceY, int step, FloorVisitor visitor, LongConsumer mappedChunk) {
+                                        int referenceY, int step, FloorVisitor visitor, SliceVisitor mappedSlice) {
         MapProcessor processor = processor();
         if (processor == null) {
             return 0;
@@ -423,7 +437,15 @@ public final class XaeroMapReader {
                     forEachLoadedTile(processor, caveLayer, regionX, regionZ, tile -> {
                         int blockX = tile.getChunkX() * 16;
                         int blockZ = tile.getChunkZ() * 16;
-                        mappedChunk.accept(PackedXZ.pack(tile.getChunkX(), tile.getChunkZ()));
+                        long chunk = PackedXZ.pack(tile.getChunkX(), tile.getChunkZ());
+                        int caveStart = tile.getWrittenCaveStart();
+                        if (caveStart == Integer.MAX_VALUE || caveStart == Integer.MIN_VALUE) {
+                            // 地表レイヤーと全高の洞窟モードは柱を下まで見ている
+                            mappedSlice.slice(chunk, Integer.MAX_VALUE, Integer.MIN_VALUE);
+                        } else {
+                            // MapWriter#writeChunkの走査範囲（lowH = caveStart + 1 - caveDepth）
+                            mappedSlice.slice(chunk, caveStart, caveStart + 1 - tile.getWrittenCaveDepth());
+                        }
                         for (int x = 0; x < 16; x += step) {
                             for (int z = 0; z < 16; z += step) {
                                 if (blockX + x < minBlockX || blockX + x >= minBlockX + sizeX

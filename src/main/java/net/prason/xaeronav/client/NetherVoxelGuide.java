@@ -5,6 +5,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.logging.log4j.LogManager;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.apache.logging.log4j.Logger;
@@ -118,11 +119,19 @@ final class NetherVoxelGuide {
     private final LongOpenHashSet rememberedFloors = new LongOpenHashSet();
 
     /**
-     * 地図がタイルを持っていたチャンク（{@link PackedXZ#pack}したチャンク座標）。床と同じく覚えておく——
+     * 地図がタイルを持っていたチャンク（{@link PackedXZ#pack}したチャンク座標）と、そのタイルたちが記録している高さ
+     * （{@code [top0, bottom0, top1, bottom1, ...]}、レイヤーごとに1組）。床と同じく覚えておく——
      * 読むレイヤーが振れて今回たまたまタイルが無かったチャンクを「地図に無い」と見ると、そこだけ安くなる。
-     * 地図に無いチャンクは格子で安めに見る（{@link VoxelTerrain#markUnknown}）。
+     * 地図に無いチャンクと、ある柱でも記録していない高さは格子で安めに見る
+     * （{@link VoxelTerrain#markUnknown}・{@link VoxelTerrain#markUncovered}）。
+     *
+     * <p>高さまで見るのは、Xaeroが<b>歩いた高さ帯のスライスしか書かない</b>ため。チャンク単位で「既知」にすると、
+     * 歩いていない高さ帯が「床の無い既知＝橋が要る」に見えて、ガイドが今いる高さ帯に縛られる
+     * （実地形の模型で測った差は12本×2種で値段の合計-6.2%、{@code RandomSweepBenchTest}の{@code sliceUnknown}）。
+     *
+     * <p>値の配列は書き換えずに差し替える——組み立てのスレッドへは表を浅く写して渡すため。
      */
-    private final LongOpenHashSet rememberedChunks = new LongOpenHashSet();
+    private final Long2ObjectOpenHashMap<int[]> rememberedSlices = new Long2ObjectOpenHashMap<>();
 
     /**
      * 1回の読みで見えた床を全部覚えつつ、Yの範囲も測る。範囲は{@link #rememberFloors}で
@@ -283,7 +292,7 @@ final class NetherVoxelGuide {
         forgetOutside(key, minX, minZ, sizeX, sizeZ);
         FloorRange range = new FloorRange(rememberedFloors);
         int floors = XaeroMapReader.forEachCaveFloor(minX, minZ, sizeX, sizeZ, referenceY,
-                SAMPLE_STEP, range, rememberedChunks::add);
+                SAMPLE_STEP, range, this::rememberSlice);
         if (floors == 0 && rememberedFloors.isEmpty()) {
             // この範囲の地図をXaeroがまだ持っていない。床が1枚も無い格子から作る表は
             // 直線距離を一定倍しただけのもので、幾何ヒューリスティックと同じことしか言わない
@@ -306,12 +315,13 @@ final class NetherVoxelGuide {
         long read = MonotonicTime.millis() - began;
         int rememberedCount = rememberedFloors.size();
         // 組み立ては別スレッドなので、次の読みで書き換わる集合を渡さない
-        LongOpenHashSet mappedChunks = new LongOpenHashSet(rememberedChunks);
+        Long2ObjectOpenHashMap<int[]> mappedSlices = new Long2ObjectOpenHashMap<>(rememberedSlices);
 
         building = true;
         long myGeneration = generation.incrementAndGet();
         CompletableFuture.supplyAsync(() -> {
-                    terrain.markUnknown(mappedChunks::contains);
+                    terrain.markUnknown(mappedSlices::containsKey);
+                    terrain.markUncovered((x, y, z) -> covers(mappedSlices.get(PackedXZ.pack(x >> 4, z >> 4)), y));
                     return VoxelCostToGo.build(terrain, goal, () -> generation.get() != myGeneration);
                 }, worker)
                 .whenComplete((guide, error) -> Minecraft.getInstance().execute(() -> {
@@ -344,6 +354,39 @@ final class NetherVoxelGuide {
                 }));
     }
 
+    /** 同じレイヤー（{@code top >> 4}）のスライスは最後に読んだもので置き換える。Xaeroもタイルを書き直す。 */
+    private void rememberSlice(long chunk, int top, int bottom) {
+        int[] slices = rememberedSlices.get(chunk);
+        if (slices == null) {
+            rememberedSlices.put(chunk, new int[] {top, bottom});
+            return;
+        }
+        for (int i = 0; i < slices.length; i += 2) {
+            if (slices[i] >> 4 == top >> 4) {
+                if (slices[i] != top || slices[i + 1] != bottom) {
+                    int[] replaced = slices.clone();
+                    replaced[i] = top;
+                    replaced[i + 1] = bottom;
+                    rememberedSlices.put(chunk, replaced);
+                }
+                return;
+            }
+        }
+        int[] grown = java.util.Arrays.copyOf(slices, slices.length + 2);
+        grown[slices.length] = top;
+        grown[slices.length + 1] = bottom;
+        rememberedSlices.put(chunk, grown);
+    }
+
+    private static boolean covers(int[] slices, int y) {
+        for (int i = 0; i < slices.length; i += 2) {
+            if (y <= slices[i] && y >= slices[i + 1]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * 目的地が変わったら覚えている床を捨て、そうでなければ今度の走査範囲の外にあるものを捨てる。
      *
@@ -352,10 +395,10 @@ final class NetherVoxelGuide {
     private void forgetOutside(Key key, int minX, int minZ, int sizeX, int sizeZ) {
         if (!key.equals(floorRangeKey)) {
             rememberedFloors.clear();
-            rememberedChunks.clear();
+            rememberedSlices.clear();
             return;
         }
-        LongIterator chunks = rememberedChunks.iterator();
+        LongIterator chunks = rememberedSlices.keySet().iterator();
         while (chunks.hasNext()) {
             long chunk = chunks.nextLong();
             int x = PackedXZ.x(chunk);

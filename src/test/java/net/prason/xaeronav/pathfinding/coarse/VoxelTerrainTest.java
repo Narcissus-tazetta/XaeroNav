@@ -1,6 +1,7 @@
 package net.prason.xaeronav.pathfinding.coarse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.prason.xaeronav.pathfinding.world.SearchBounds;
+import net.prason.xaeronav.util.PackedXZ;
 
 class VoxelTerrainTest {
 
@@ -55,6 +57,20 @@ class VoxelTerrainTest {
         floorFirst.markFloor(8, 8, 19, true);
         assertEquals(VoxelTerrain.STANDABLE, lavaFirst.kindAt(lavaFirst.indexOfBlock(8, 20, 8)));
         assertEquals(VoxelTerrain.STANDABLE, floorFirst.kindAt(floorFirst.indexOfBlock(8, 20, 8)));
+    }
+
+    /**
+     * 地図のある列でも、記録した高さ帯の外は未知のまま。空きと扱うと、今歩いている帯より
+     * 上下の道が割高に見え、ガイドがその帯に閉じ込められる。
+     */
+    @Test
+    void heightsOutsideTheRecordedSliceStayUnknown() {
+        VoxelTerrain terrain = VoxelTerrain.of(BOX, 4, false);
+        terrain.markUnknown(chunk -> PackedXZ.pack(0, 0) == chunk);
+        terrain.markUncovered((x, y, z) -> y < 32);
+        assertFalse(terrain.unknownAt(terrain.indexOfBlock(8, 20, 8)), "記録した帯の中");
+        assertTrue(terrain.unknownAt(terrain.indexOfBlock(8, 40, 8)), "記録した帯の外");
+        assertTrue(terrain.unknownAt(terrain.indexOfBlock(40, 20, 40)), "地図の無いチャンク");
     }
 
     @Test

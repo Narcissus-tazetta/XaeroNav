@@ -293,6 +293,9 @@ final class ProgressiveWalk {
     /** 区間を引いた（継ぎ足し・修復の差し替えを含む）たびに、足した手を渡す（計測用）。 */
     static java.util.function.Consumer<List<PathStep>> LEG_LISTENER = steps -> { };
 
+    /** 歩き終えた手を1手ずつ渡す（計測用。地図の模型が歩いた高さを覚えるのに使う）。 */
+    static java.util.function.Consumer<BlockPos> STEP_LISTENER = pos -> { };
+
     /** {@link #walk}のコストだけを見る版。届かなければ{@link Double#POSITIVE_INFINITY}。 */
     static double walkToGoal(CellSource all, BlockPos start, BlockPos goal, int radius,
                              boolean extending) {
@@ -640,6 +643,9 @@ final class ProgressiveWalk {
                 }
             }
             plannedJoints = remaining;
+            for (PathStep step : planned.subList(0, walkTo)) {
+                STEP_LISTENER.accept(step.pos());
+            }
             walked.addAll(planned.subList(0, walkTo));
             planned = new ArrayList<>(planned.subList(walkTo, planned.size()));
             player = walked.get(walked.size() - 1).pos();

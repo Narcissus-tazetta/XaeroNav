@@ -62,9 +62,20 @@ public class RandomSweepBenchTest {
      * 実機の地図は歩くうちに埋まり、組み直すたびに推定が下がる。0なら全チャンクを知っている。
      */
     private static final int MAP_REACH = Integer.getInteger("xaeronav.netherMapReach", 0);
-    /** {@link #MAP_REACH}のときに地図が持つ洞窟レイヤー。実機の地図は歩いた高さ帯の1枚だけのことが多い。 */
-    private static final int[] CAVE_LAYERS = java.util.Arrays.stream(
-            System.getProperty("xaeronav.netherCaveLayers", "5").split(",")).mapToInt(Integer::parseInt).toArray();
+    /**
+     * {@link #MAP_REACH}のときに地図が持つ洞窟レイヤー。既定の{@code walked}は実機のXaeroと同じく、歩いた各点の
+     * {@code caveStart}のレイヤーを周りのチャンクへ書く（{@link WalkedMap}）。番号の列（例{@code 5}）ならどのチャンクも
+     * そのレイヤーだけ、{@code all}なら地図ありと同じく全高の床（{@code null}）。
+     */
+    private static final String CAVE_LAYER_MODE = System.getProperty("xaeronav.netherCaveLayers", "walked");
+    private static final boolean WALKED_LAYERS = "walked".equals(CAVE_LAYER_MODE);
+    private static final int[] CAVE_LAYERS = WALKED_LAYERS || "all".equals(CAVE_LAYER_MODE)
+            ? null
+            : java.util.Arrays.stream(CAVE_LAYER_MODE.split(",")).mapToInt(Integer::parseInt).toArray();
+    /** {@link #MAP_REACH}のとき、歩いた範囲に関係なく全チャンクを地図が持っているとみなす（洞窟レイヤーの効きだけを測る）。 */
+    private static final boolean MAP_ALL = Boolean.getBoolean("xaeronav.netherMapAll");
+    /** ネザーの3D粗層を組み直す歩行距離（本番の{@code NetherVoxelGuide#REBUILD_MOVE_BLOCKS}と同じ既定）。 */
+    private static final int VOXEL_REBUILD = Integer.getInteger("xaeronav.voxelRebuild", 128);
     private static final int ROUTES = Integer.getInteger("xaeronav.routes", 8);
     private static final boolean UNKNOWN_MAP = Boolean.getBoolean("xaeronav.unknownMap");
     private static final int MIN_BLOCKS = Integer.getInteger("xaeronav.sweepMin", 100);
@@ -144,6 +155,7 @@ public class RandomSweepBenchTest {
                         }, 1.0);
             } finally {
                 ProgressiveWalk.LEG_LISTENER = steps -> { };
+                ProgressiveWalk.STEP_LISTENER = pos -> { };
             }
             double cost = trace.steps().isEmpty() ? Double.POSITIVE_INFINITY : ProgressiveWalk.cost(trace.steps());
             log(out, String.format(Locale.ROOT, "  歩き通し 値段%.0f 最適比%.3f 後退%.0f 重複%d %s", cost, cost / best,
@@ -226,6 +238,7 @@ public class RandomSweepBenchTest {
                     continue;
                 } finally {
                     ProgressiveWalk.LEG_LISTENER = steps -> { };
+                    ProgressiveWalk.STEP_LISTENER = pos -> { };
                 }
                 long secs = (System.currentTimeMillis() - began) / 1000;
                 List<PathStep> steps = trace.steps();
@@ -410,17 +423,35 @@ public class RandomSweepBenchTest {
         CostToGo[] cached = {null};
         LearnedFar learned = LEARN && dim == Dim.NETHER ? new LearnedFar() : null;
         it.unimi.dsi.fastutil.longs.LongOpenHashSet known = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        boolean walkedMap = MAP_REACH > 0 && dim == Dim.NETHER && WALKED_LAYERS;
+        if (walkedMap && MAP_ALL) {
+            throw new IllegalStateException("netherMapAllには-Pxaeronav.netherCaveLayers（番号の列かall）を明示する");
+        }
+        WalkedMap walked = walkedMap ? new WalkedMap(cells) : null;
+        if (walked != null) {
+            ProgressiveWalk.STEP_LISTENER = walked::see;
+        }
         if (MAP_REACH > 0) {
-            // 前に歩いて地図が埋まっている所（{@code -Pxaeronav.netherMapSeen=x,z;x,z;...}）
+            // 前に歩いて地図が埋まっている所（{@code -Pxaeronav.netherMapSeen=x,z;x,z;...}、歩いた高さで書く模型ではx,y,z）
             for (String spec : System.getProperty("xaeronav.netherMapSeen", "").split(";")) {
                 if (!spec.isBlank()) {
                     String[] v = spec.split(",");
-                    see(known, Integer.parseInt(v[0].trim()), Integer.parseInt(v[1].trim()));
+                    if (walked != null) {
+                        if (v.length != 3) {
+                            throw new IllegalArgumentException("歩いた高さで書く模型のnetherMapSeenはx,y,z: " + spec);
+                        }
+                        walked.see(new BlockPos(Integer.parseInt(v[0].trim()), Integer.parseInt(v[1].trim()),
+                                Integer.parseInt(v[2].trim())));
+                    } else {
+                        see(known, Integer.parseInt(v[0].trim()), Integer.parseInt(v[1].trim()));
+                    }
                 }
             }
         }
         return player -> {
-            if (MAP_REACH > 0) {
+            if (walked != null) {
+                walked.see(player);
+            } else if (MAP_REACH > 0) {
                 see(known, player.getX(), player.getZ());
             }
             if (last[0] != null && Math.max(Math.abs(player.getX() - last[0].getX()),
@@ -429,8 +460,10 @@ public class RandomSweepBenchTest {
             }
             FarField far = fixedFar;
             if (dim == Dim.NETHER) {
-                if (voxelAt[0] == null || Math.hypot(player.getX() - voxelAt[0].getX(), player.getZ() - voxelAt[0].getZ()) >= 128) {
-                    voxel[0] = MAP_REACH > 0 ? XaeroMapModel.guide(cells, player, goal, 0, 127, CAVE_LAYERS, known::contains)
+                if (voxelAt[0] == null || Math.hypot(player.getX() - voxelAt[0].getX(), player.getZ() - voxelAt[0].getZ()) >= VOXEL_REBUILD) {
+                    voxel[0] = walked != null ? XaeroMapModel.guide(cells, player, goal, 0, 127, walked::caveStarts)
+                            : MAP_REACH > 0 ? XaeroMapModel.guide(cells, player, goal, 0, 127, CAVE_LAYERS,
+                            MAP_ALL ? chunk -> true : known::contains)
                             : XaeroMapModel.guide(cells, player, goal, 0, 127, 1.0, 0L);
                     voxelAt[0] = player;
                 }
@@ -685,6 +718,53 @@ public class RandomSweepBenchTest {
                 cells.setColumn(x, z, java.util.Arrays.copyOf(runs, n));
             }
             return cells;
+        }
+    }
+
+    /**
+     * 実機のXaeroが書く地図の模型。歩いた各点で、その場の{@code caveStart}（{@link XaeroMapModel#caveStart}）の
+     * レイヤーを{@link #MAP_REACH}以内のチャンクへ書く（洞窟モードの書き込み距離は最大16チャンク、
+     * {@code MapWriter#writeMap}）。同じレイヤーは最後に書いた{@code caveStart}で上書きされる。
+     *
+     * <p>レイヤーを切り替えた直後に書き込み距離が4チャンクへ縮む一巡（{@code MapWriter}）は再現していない。
+     */
+    private static final class WalkedMap {
+        private static final int LAYERS = 16;
+        private final FakeCells cells;
+        private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<int[]> starts =
+                new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+        private int lastChunkX = Integer.MIN_VALUE;
+        private int lastChunkZ = Integer.MIN_VALUE;
+        private int lastStart = Integer.MIN_VALUE;
+
+        WalkedMap(FakeCells cells) {
+            this.cells = cells;
+        }
+
+        void see(BlockPos player) {
+            int caveStart = XaeroMapModel.caveStart(cells, player);
+            int chunkX = player.getX() >> 4;
+            int chunkZ = player.getZ() >> 4;
+            if (chunkX == lastChunkX && chunkZ == lastChunkZ && caveStart == lastStart) {
+                return;
+            }
+            lastChunkX = chunkX;
+            lastChunkZ = chunkZ;
+            lastStart = caveStart;
+            int reach = MAP_REACH >> 4;
+            for (int cx = chunkX - reach; cx <= chunkX + reach; cx++) {
+                for (int cz = chunkZ - reach; cz <= chunkZ + reach; cz++) {
+                    starts.computeIfAbsent(((long) cx << 32) | (cz & 0xFFFFFFFFL), key -> {
+                        int[] layers = new int[LAYERS];
+                        java.util.Arrays.fill(layers, Integer.MIN_VALUE);
+                        return layers;
+                    })[caveStart >> 4] = caveStart;
+                }
+            }
+        }
+
+        int[] caveStarts(long chunk) {
+            return starts.get(chunk);
         }
     }
 
