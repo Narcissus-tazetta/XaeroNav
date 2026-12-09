@@ -440,6 +440,11 @@ jobs:
       matrix:
         node: ${{ fromJson(needs.discover.outputs.server_nodes) }}
     name: server (${{ matrix.node.node }})
+    env:
+      # Forge 26.2-65.1.7はForgeMod自身のコンストラクタがクライアント限定クラス（SpriteContents）を専用サーバーで
+      # 読んで落ちる（modの読み込みより前のクラッシュ）。65.1.7が直るまで、最後に通った65.1.6へ固定する。
+      # HeadlessMCは「forge <mc> <build>」でビルドを指定できる
+      SERVER_MC: ${{ matrix.node.minecraft }}${{ matrix.node.node == '26.2-forge' && ' 65.1.6' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -474,7 +479,7 @@ jobs:
         continue-on-error: true
         uses: headlesshq/mc-server-test@ae5de17e900cd7b01fa4bb08af3b595f9a873196 # v2.0.0
         with:
-          mc: ${{ matrix.node.minecraft }}
+          mc: ${{ env.SERVER_MC }}
           modloader: forge
           java: ${{ matrix.node.java }}
 
@@ -490,7 +495,7 @@ jobs:
         if: steps.server.outcome == 'failure' && hashFiles('run/logs/latest.log') == ''
         uses: headlesshq/mc-server-test@ae5de17e900cd7b01fa4bb08af3b595f9a873196 # v2.0.0
         with:
-          mc: ${{ matrix.node.minecraft }}
+          mc: ${{ env.SERVER_MC }}
           modloader: forge
           java: ${{ matrix.node.java }}
 
