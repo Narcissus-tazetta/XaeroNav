@@ -958,20 +958,29 @@ public final class AStarPathfinder {
      */
     private List<BlockPos> digCells(PathNode from, PathNode to) {
         List<BlockPos> cells = new ArrayList<>();
-        collectDigCells(from, to.x, to.y, to.z, to.kind, cells);
+        collectDigCells(from, to, (x, y, z) -> {
+            BlockPos pos = new BlockPos(x, y, z);
+            if (!cells.contains(pos)) {
+                cells.add(pos);
+            }
+        });
         return List.copyOf(cells);
     }
 
+    @FunctionalInterface
+    interface DigCellSink {
+        void dug(int x, int y, int z);
+    }
+
     /**
-     * {@code from}から({@code x},{@code y},{@code z})へ{@code kind}で動くときに壊すセルを{@code cells}へ足す。
      * 掘るセルはすべて到着先の列か、{@code ASCEND}の踏み切り地点の列にある（{@link PathEdits}がこれを前提に列で絞る）。
      */
-    void collectDigCells(PathNode from, int x, int y, int z, MoveKind kind, List<BlockPos> cells) {
-        switch (kind) {
-            case DESCEND, SWIM_DESCEND -> descendingBodyCost(x, from.y, z, cells);
+    void collectDigCells(PathNode from, PathNode to, DigCellSink cells) {
+        switch (to.kind) {
+            case DESCEND, SWIM_DESCEND -> descendingBodyCost(to.x, from.y, to.z, cells);
             case ASCEND -> {
                 columnCost(from.x, from.y + 2, from.y + 2, from.z, cells);
-                standingBodyCost(x, y, z, cells);
+                standingBodyCost(to.x, to.y, to.z, cells);
             }
             // 斜め昇降は掘削を許可しない（addDiagonalAscend/addDiagonalDescendがclearWithoutDiggingで
             // 事前に確認済み）。デフォルト分岐に流すと、頭上の落下ブロック連鎖を拾って「払っていない
@@ -981,7 +990,7 @@ public final class AStarPathfinder {
             // 登るために掘るのは新しい頭になるセルだけ。到着地点の身体2セルを数えると、
             // 元の頭（既に通れることが確認済み）まで掘削セルとして表示されてしまう
             case PILLAR -> columnCost(from.x, from.y + 2, from.y + 2, from.z, cells);
-            default -> standingBodyCost(x, y, z, cells);
+            default -> standingBodyCost(to.x, to.y, to.z, cells);
         }
     }
 
@@ -1082,21 +1091,25 @@ public final class AStarPathfinder {
         for (int i = 0; i < CARDINAL_DX.length; i++) {
             int dx = CARDINAL_DX[i];
             int dz = CARDINAL_DZ[i];
-            groundMoves.addTraverse(current, dx, dz);
+            boolean standableFloor = CellData.standable(pathCell(current, current.x + dx, current.y - 1, current.z + dz));
+            groundMoves.addTraverse(current, dx, dz, standableFloor);
             groundMoves.addAscend(current, dx, dz);
             groundMoves.addDescend(current, dx, dz);
-            waterMoves.addSwim(current, dx, dz);
+            waterMoves.addSwim(current, dx, dz, standableFloor);
             waterMoves.addBoatPaddle(current, dx, dz, false);
             waterMoves.addBoatEnter(current, dx, dz);
-            groundMoves.addClimb(current, dx, dz);
-            groundMoves.addJumpGap(current, dx, dz);
+            groundMoves.addClimb(current, dx, dz, standableFloor);
+            groundMoves.addJumpGap(current, dx, dz, standableFloor);
         }
         for (int i = 0; i < DIAGONAL_DX.length; i++) {
-            groundMoves.addDiagonalTraverse(current, DIAGONAL_DX[i], DIAGONAL_DZ[i]);
-            waterMoves.addDiagonalSwim(current, DIAGONAL_DX[i], DIAGONAL_DZ[i]);
-            waterMoves.addBoatPaddle(current, DIAGONAL_DX[i], DIAGONAL_DZ[i], true);
-            groundMoves.addDiagonalAscend(current, DIAGONAL_DX[i], DIAGONAL_DZ[i]);
-            groundMoves.addDiagonalDescend(current, DIAGONAL_DX[i], DIAGONAL_DZ[i]);
+            int dx = DIAGONAL_DX[i];
+            int dz = DIAGONAL_DZ[i];
+            boolean standableFloor = CellData.standable(pathCell(current, current.x + dx, current.y - 1, current.z + dz));
+            groundMoves.addDiagonalTraverse(current, dx, dz, standableFloor);
+            waterMoves.addDiagonalSwim(current, dx, dz, standableFloor);
+            waterMoves.addBoatPaddle(current, dx, dz, true);
+            groundMoves.addDiagonalAscend(current, dx, dz);
+            groundMoves.addDiagonalDescend(current, dx, dz);
         }
         // 上下の泳ぎ・昇降は、いま水中／梯子の中にいるときしか始まらない。それ以外では判定ごと省く
         long standingCell = view.cell(current.x, current.y, current.z);
@@ -1138,11 +1151,6 @@ public final class AStarPathfinder {
     /** 経路が列({@code x},{@code z})のどこかを掘ったか置いたか。 */
     boolean pathEditedColumn(PathNode from, int x, int z) {
         return edits.columnEdited(from, x, z);
-    }
-
-    /** {@link ColumnScans#firstNonAirBelow}の、{@code from}まで歩いた時点の版。 */
-    int firstNonAirBelow(PathNode from, int x, int topY, int z) {
-        return edits.firstNonAirBelow(from, x, topY, z);
     }
 
     /**
@@ -1462,7 +1470,7 @@ public final class AStarPathfinder {
     /**
      * 立った姿勢で占有する2セル（足元・頭）の破壊コスト。
      */
-    double standingBodyCost(int x, int y, int z, @Nullable List<BlockPos> cells) {
+    double standingBodyCost(int x, int y, int z, @Nullable DigCellSink cells) {
         return columnCost(x, y, y + 1, z, cells);
     }
 
@@ -1470,7 +1478,7 @@ public final class AStarPathfinder {
      * 一段降りる移動で身体が通過する3セル分。{@code y}は降りる手前の高さ（足元が{@code y}、頭が{@code y+1}、
      * 降りた先が{@code y-1}）。
      */
-    double descendingBodyCost(int x, int y, int z, @Nullable List<BlockPos> cells) {
+    double descendingBodyCost(int x, int y, int z, @Nullable DigCellSink cells) {
         return columnCost(x, y - 1, y + 1, z, cells);
     }
 
@@ -1482,7 +1490,7 @@ public final class AStarPathfinder {
      * <p>{@code cells}が非nullなら、実際に壊すセルをそこへ集める。コストを払う判断と壊すセルの列挙を
      * 同じ経路で行うためのもので、これを分けて書くと表示と探索が食い違う。
      */
-    double columnCost(int x, int bottomY, int topY, int z, @Nullable List<BlockPos> cells) {
+    double columnCost(int x, int bottomY, int topY, int z, @Nullable DigCellSink cells) {
         double total = 0.0;
         boolean doorCharged = false;
         for (int y = bottomY; y <= topY; y++) {
@@ -1503,7 +1511,7 @@ public final class AStarPathfinder {
         return total + fallingChainCost(x, topY + 1, z, cells);
     }
 
-    private double fallingChainCost(int x, int startY, int z, @Nullable List<BlockPos> cells) {
+    private double fallingChainCost(int x, int startY, int z, @Nullable DigCellSink cells) {
         double total = 0.0;
         for (int i = 0; i < MAX_FALLING_CHAIN_SCAN; i++) {
             int y = startY + i;
@@ -1520,7 +1528,7 @@ public final class AStarPathfinder {
         return total;
     }
 
-    private double occupyCost(long cell, int x, int y, int z, @Nullable List<BlockPos> cells) {
+    private double occupyCost(long cell, int x, int y, int z, @Nullable DigCellSink cells) {
         if (!CellData.present(cell)) {
             return ActionCosts.INFEASIBLE;
         }
@@ -1534,11 +1542,7 @@ public final class AStarPathfinder {
         double ticks = CellData.digTicks(cell);
         // 掘れないセル（掘削禁止・硬度負）は落下ブロック連鎖の打ち切りにも使われるので、集めない
         if (cells != null && !Double.isInfinite(ticks)) {
-            // Ascendの天井掘削は、頭上が砂・砂利のとき落下ブロック連鎖と同じセルを指すことがある
-            BlockPos pos = new BlockPos(x, y, z);
-            if (!cells.contains(pos)) {
-                cells.add(pos);
-            }
+            cells.dug(x, y, z);
         }
         return ticks;
     }

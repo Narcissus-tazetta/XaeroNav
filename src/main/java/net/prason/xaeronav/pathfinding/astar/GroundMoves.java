@@ -27,12 +27,12 @@ final class GroundMoves {
         this.owner = owner;
     }
 
-    void addTraverse(PathNode from, int dx, int dz) {
+    void addTraverse(PathNode from, int dx, int dz, boolean standableFloor) {
         int x = from.x + dx;
         int y = from.y;
         int z = from.z + dz;
 
-        if (!CellData.standable(owner.pathCell(from, x, y - 1, z))) {
+        if (!standableFloor) {
             return;
         }
         double bodyCost = owner.standingBodyCost(x, y, z, null);
@@ -50,12 +50,12 @@ final class GroundMoves {
      * 角の2セル（{@link AStarPathfinder#clearWithoutDigging}）が両方とも掘削なしで通行可能な場合のみ許可し、
      * 体が壁の角をすり抜ける経路を生成しないようにする。
      */
-    void addDiagonalTraverse(PathNode from, int dx, int dz) {
+    void addDiagonalTraverse(PathNode from, int dx, int dz, boolean standableFloor) {
         int x = from.x + dx;
         int y = from.y;
         int z = from.z + dz;
 
-        if (!CellData.standable(owner.pathCell(from, x, y - 1, z))) {
+        if (!standableFloor) {
             return;
         }
         if (!owner.clearWithoutDigging(from.x + dx, y, from.z) || !owner.clearWithoutDigging(from.x, y, from.z + dz)) {
@@ -211,8 +211,8 @@ final class GroundMoves {
      * <p>空中では掘れないので、通り抜ける空間は掘削なしで通れることを求める。頭上も見る —
      * ジャンプは1.25マス上がるので、天井があると跳べずに隙間へ落ちる。
      */
-    void addJumpGap(PathNode from, int dx, int dz) {
-        if (!owner.view.jumpGapEnabled()) {
+    void addJumpGap(PathNode from, int dx, int dz, boolean standableFloor) {
+        if (!owner.view.jumpGapEnabled() || standableFloor) {
             return;
         }
         if (!canTakeOff(from, dx, dz)) {
@@ -235,7 +235,7 @@ final class GroundMoves {
             if (owner.scans.lavaOrUnknownBelow(gapX, y, gapZ) || owner.pathEditedColumn(from, gapX, gapZ)) {
                 return;
             }
-            int gapDrop = missDrop(from, gapX, y, gapZ);
+            int gapDrop = missDrop(gapX, y, gapZ);
             if (owner.avoidRiskyJumps && gapDrop >= owner.view.fatalFallBlocks()) {
                 // 外したら死ぬ隙間。溶岩と違って「その隙間の上を跳ぶ手そのものを永久に消す」のではなく、
                 // 回り込む道が一本も無いと分かったときだけ緩和の梯子が開ける（riskyJumpBlocked）
@@ -263,10 +263,6 @@ final class GroundMoves {
      */
     private boolean canTakeOff(PathNode from, int dx, int dz) {
         int y = from.y;
-        if (CellData.standable(owner.pathCell(from, from.x + dx, y - 1, from.z + dz))) {
-            // 隙間ではなく床がある。歩いて行けるならTraverseの方が安い
-            return false;
-        }
         // 踏み切り地点の頭上。ここが塞がっていると跳躍そのものが成立しない
         if (!CellData.occupiableWithoutDigging(owner.view.cell(from.x, from.y + 2, from.z))) {
             return false;
@@ -318,16 +314,16 @@ final class GroundMoves {
      *
      * <p>落差の測り方は{@link #addFall}・{@code BuildMoves#addBridge}と揃えてある——あちらが
      * 「意図して降りる」高さを見るのに対し、こちらは同じ落差を「跳んで外したとき」として見る。
-     * 溶岩と未ロードは呼び出し側（{@code lavaOrUnknownBelow}）が先に弾いている。
+     * 呼び出し側で溶岩・未ロード・経路が手を入れた列を弾いているので、縦走査のメモをそのまま使える。
      */
-    private int missDrop(PathNode from, int x, int y, int z) {
-        int obstacleY = owner.firstNonAirBelow(from, x, y - 1, z);
+    private int missDrop(int x, int y, int z) {
+        int obstacleY = owner.scans.firstNonAirBelow(x, y - 1, z);
         if (obstacleY == ColumnScans.NOTHING_BELOW || obstacleY == ColumnScans.UNREADABLE_BELOW) {
             // 未ロードは呼び出し側が既に弾いている。ここへは来ない想定だが、
             // 「読めない＝危険ではない」と倒さないよう明示しておく
             return owner.view.fatalFallBlocks();
         }
-        long obstacle = owner.pathCell(from, x, obstacleY, z);
+        long obstacle = owner.view.cell(x, obstacleY, z);
         if (CellData.water(obstacle)) {
             // 着水はバニラが落下距離をリセットするので、どれだけ落ちても死なない
             return 0;
@@ -351,12 +347,12 @@ final class GroundMoves {
      * 梯子・ツタに横から取り付く。足場を要求しないのが{@link #addTraverse}との違いで、
      * 縦穴の途中に張られた梯子へ移るにはこれが要る。
      */
-    void addClimb(PathNode from, int dx, int dz) {
+    void addClimb(PathNode from, int dx, int dz, boolean standableFloor) {
         int x = from.x + dx;
         int y = from.y;
         int z = from.z + dz;
 
-        if (CellData.standable(owner.pathCell(from, x, y - 1, z))) {
+        if (standableFloor) {
             // 足場があるなら同じ移動をTraverse側が作る
             return;
         }

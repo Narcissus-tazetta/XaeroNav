@@ -1,11 +1,6 @@
 package net.prason.xaeronav.pathfinding.astar;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-
-import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
-import net.minecraft.core.BlockPos;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import net.prason.xaeronav.pathfinding.world.CellData;
 import net.prason.xaeronav.pathfinding.world.PlannedCellSource;
 
@@ -19,7 +14,7 @@ import net.prason.xaeronav.pathfinding.world.PlannedCellSource;
  * <p>区間の継ぎ足しで前の区間の変化を見せる{@link PlannedCellSource}と同じ値（{@link PlannedCellSource#REMOVED}・
  * {@link PlannedCellSource#PLACED}）を返す。ただし探索中は経路が節点ごとに違うので、地形は作り替えない。
  * 展開のたびに（{@link #prepare}）変えた手だけを{@link PathNode#priorEdit}で飛び石に辿り、展開する節点の周りの
- * 変化を小さな表に集める。その展開の移動の生成は、全部この表を引く。遠い手のまとまりは梯子（{@link #link}）で飛ばす。
+ * 変化を列ごとの表に集める。地形を変えた手がなければ表を作らない。遠い手のまとまりは梯子（{@link #link}）で飛ばす。
  *
  * <p>問い合わせごとに祖先を辿っていた版は、ネザーで探索が約2倍遅くなった。床の読みは1展開に数十回あり、
  * 節点ごとのブルームフィルタ（64ビット）は掘った跡の多い経路ですぐ埋まって、外れのたびに祖先を全部辿っていた。
@@ -47,27 +42,28 @@ final class PathEdits {
     private static final int NEAR_REACH = 1;
 
     private static final int FROM_COLUMN_SHIFT = 32;
+    private static final int DIAMETER = 2 * REACH + 1;
+    private static final int COLUMNS = DIAMETER * DIAMETER;
 
     private final AStarPathfinder owner;
-    private final List<BlockPos> scratch = new ArrayList<>();
-    private final Int2LongOpenHashMap column = new Int2LongOpenHashMap();
+    private final AStarPathfinder.DigCellSink digCells = this::recordDig;
+    private PathNode settling;
+    private long digMask;
 
     private boolean tracking = true;
     private PathNode prepared;
+    private PathNode head;
     /** 表が集め終えている、{@link #prepared}からの距離。 */
     private int builtReach;
-    /** 周りの変化。近い手から順に並ぶので、同じセルは先に見つかった方が勝つ。 */
-    private int[] xs = new int[16];
-    private int[] ys = new int[16];
-    private int[] zs = new int[16];
-    private long[] values = new long[16];
-    private int count;
-    /**
-     * 表のセル・列を64ビットに畳んだ集合。表は1展開ぶん（平均で数件）しか持たないので埋まらず、ほとんどの読みは
-     * 表を走査せずに済む——走査していた版は、これだけで探索時間の2割を食っていた。
-     */
-    private long cellBits;
-    private long columnBits;
+
+    /** 変更は同じ高さの近くに集まる。長い縦穴でも別の高さを読み替えないよう、64マスを超えた分だけ別に持つ。 */
+    private final int[] baseYs = new int[COLUMNS];
+    private final long[] editedHeights = new long[COLUMNS];
+    private final long[] placedHeights = new long[COLUMNS];
+    private final boolean[] hasDistantEdits = new boolean[COLUMNS];
+    private final Long2LongOpenHashMap distantEdits = new Long2LongOpenHashMap();
+    private final int[] editedColumns = new int[COLUMNS];
+    private int editedCount;
 
     PathEdits(AStarPathfinder owner) {
         this.owner = owner;
@@ -81,25 +77,28 @@ final class PathEdits {
     /** {@code current}を展開する前に、その周りの経路の変化を集める。 */
     void prepare(PathNode current) {
         prepared = current;
-        if (tracking) {
-            settle(current);
+        head = tracking ? settle(current) : null;
+        if (head != null) {
+            build(NEAR_REACH);
         }
-        build(NEAR_REACH);
     }
 
     private void build(int reach) {
         PathNode current = prepared;
         builtReach = reach;
-        count = 0;
-        cellBits = 0L;
-        columnBits = 0L;
-        if (!tracking) {
-            return;
+        // 近場だけなら最大9列なので、使った列だけを消す
+        for (int i = 0; i < editedCount; i++) {
+            int column = editedColumns[i];
+            editedHeights[column] = 0L;
+            hasDistantEdits[column] = false;
         }
-        if (edits(current)) {
+        editedCount = 0;
+        distantEdits.clear();
+        PathNode n = head;
+        if (n == current) {
             addOwn(current, current, reach);
+            n = current.priorEdit;
         }
-        PathNode n = current.priorEdit;
         while (n != null) {
             if (spanNear(n, current, reach)) {
                 addOwn(current, n, reach);
@@ -113,16 +112,18 @@ final class PathEdits {
     /** {@code n}自身が変えたセルのうち、{@code current}から{@code reach}列以内にあるものを表に足す。 */
     private void addOwn(PathNode current, PathNode n, int reach) {
         if (near(current, n.x, n.z, reach)) {
+            int column = index(n.x - current.x, n.z - current.z);
             if (places(n.kind)) {
-                add(n.x, n.y - 1, n.z, PlannedCellSource.PLACED);
+                add(column, n.y - 1, true);
             }
-            addDug((int) n.digMask, n.x, n.y, n.z);
+            addDug(column, (int) n.digMask, n.y);
         }
         // 踏み切り地点の列は到着した列の隣。遠い手のためにpreviousを読みに行かない
-        if (n.kind == MoveKind.ASCEND && near(current, n.x, n.z, reach + 1)) {
+        int fromBits = (int) (n.digMask >>> FROM_COLUMN_SHIFT);
+        if (fromBits != 0 && near(current, n.x, n.z, reach + 1)) {
             PathNode p = n.previous;
             if (near(current, p.x, p.z, reach)) {
-                addDug((int) (n.digMask >>> FROM_COLUMN_SHIFT), p.x, p.y + 2, p.z);
+                addDug(index(p.x - current.x, p.z - current.z), fromBits, p.y + 2);
             }
         }
     }
@@ -132,16 +133,26 @@ final class PathEdits {
      * 計算しない——付け替えごとに掘るセルを数え直していた版は、それだけで追加の時間の2割を食っていた。
      * 親は展開済み（ここを通った）か、乗り物に乗った節点か始点で、乗った節点と始点は地形を変えていない。
      */
-    private void settle(PathNode node) {
+    private PathNode settle(PathNode node) {
         PathNode from = node.previous;
         if (from == null) {
-            return;
+            return null;
         }
-        node.priorEdit = edits(from) ? from : from.priorEdit;
-        node.digMask = node.mounted || node.kind == MoveKind.CART_RIDE ? 0L : digMask(from, node);
-        if (edits(node)) {
+        node.priorEdit = from.editDepth != 0 ? from : from.priorEdit;
+        // 乗り物の節点は座標の意味が徒歩と違い（RiddenMoves）、地形も変えない。掘るセルを数えると別の場所を掘ったことになる
+        if (node.mounted || node.kind == MoveKind.CART_RIDE) {
+            node.digMask = 0L;
+        } else {
+            settling = node;
+            digMask = 0L;
+            owner.collectDigCells(from, node, digCells);
+            node.digMask = digMask;
+        }
+        if (node.digMask != 0L || !node.mounted && places(node.kind)) {
             link(node);
+            return node;
         }
+        return node.priorEdit;
     }
 
     /**
@@ -202,33 +213,42 @@ final class PathEdits {
         return offset == Short.MAX_VALUE ? Integer.MAX_VALUE / 2 : base + offset;
     }
 
-    private long digMask(PathNode from, PathNode to) {
-        MoveKind kind = to.kind;
-        long mask = 0L;
-        scratch.clear();
-        owner.collectDigCells(from, to.x, to.y, to.z, kind, scratch);
-        for (BlockPos cell : scratch) {
-            if (cell.getX() == to.x && cell.getZ() == to.z) {
-                mask |= 1L << offset(cell.getY() - to.y, cell);
-            } else if (kind == MoveKind.ASCEND && cell.getX() == from.x && cell.getZ() == from.z) {
-                mask |= 1L << (FROM_COLUMN_SHIFT + offset(cell.getY() - (from.y + 2), cell));
-            } else {
-                throw new IllegalStateException("dig cell " + cell + " is outside the columns of " + kind
-                        + " from " + from.x + "," + from.y + "," + from.z + " to " + to.x + "," + to.y + "," + to.z);
-            }
+    private void recordDig(int x, int y, int z) {
+        PathNode to = settling;
+        if (x == to.x && z == to.z) {
+            digMask |= 1L << offset(x, y, z, y - to.y);
+            return;
         }
-        return mask;
+        PathNode from = to.previous;
+        if (to.kind == MoveKind.ASCEND && x == from.x && z == from.z) {
+            digMask |= 1L << (FROM_COLUMN_SHIFT + offset(x, y, z, y - (from.y + 2)));
+            return;
+        }
+        throw new IllegalStateException("dig cell " + x + "," + y + "," + z + " is outside the columns of " + to.kind
+                + " from " + from.x + "," + from.y + "," + from.z + " to " + to.x + "," + to.y + "," + to.z);
     }
 
     /** {@code from}まで歩いた時点の({@code x},{@code y},{@code z})。{@code from}は{@link #prepare}した節点。 */
     long cell(PathNode from, int x, int y, int z) {
-        check(from, x, z);
-        if ((cellBits & cellBit(x, y, z)) == 0L) {
+        if (head == null) {
             return owner.view.cell(x, y, z);
         }
-        for (int i = 0; i < count; i++) {
-            if (xs[i] == x && ys[i] == y && zs[i] == z) {
-                return values[i];
+        int column = columnIndex(from, x, z);
+        long edits = editedHeights[column];
+        return edits == 0L ? owner.view.cell(x, y, z) : cellInColumn(column, edits, x, y, z);
+    }
+
+    private long cellInColumn(int column, long edits, int x, int y, int z) {
+        int dy = y - baseYs[column];
+        if (dy >= 0 && dy < Long.SIZE) {
+            long bit = 1L << dy;
+            if ((edits & bit) != 0L) {
+                return (placedHeights[column] & bit) != 0L ? PlannedCellSource.PLACED : PlannedCellSource.REMOVED;
+            }
+        } else if (hasDistantEdits[column]) {
+            long edit = distantEdits.get(distantKey(column, y));
+            if (edit != CellData.ABSENT) {
+                return edit;
             }
         }
         return owner.view.cell(x, y, z);
@@ -239,12 +259,17 @@ final class PathEdits {
      * メモをそのまま使う。
      */
     int firstNonAirBelow(PathNode from, int x, int topY, int z) {
-        if (!collectColumn(from, x, z)) {
+        if (head == null) {
+            return owner.scans.firstNonAirBelow(x, topY, z);
+        }
+        int column = columnIndex(from, x, z);
+        long edits = editedHeights[column];
+        if (edits == 0L) {
             return owner.scans.firstNonAirBelow(x, topY, z);
         }
         int lowestY = topY - ColumnScans.SCAN_DEPTH + 1;
         for (int y = topY; y >= lowestY; y--) {
-            long cell = column.containsKey(y) ? column.get(y) : owner.view.cell(x, y, z);
+            long cell = cellInColumn(column, edits, x, y, z);
             if (CellData.passableEmpty(cell)) {
                 continue;
             }
@@ -258,89 +283,78 @@ final class PathEdits {
 
     /** 経路がこの列({@code x},{@code z})のどこかを掘ったか置いたか。 */
     boolean columnEdited(PathNode from, int x, int z) {
-        return collectColumn(from, x, z);
-    }
-
-    private boolean collectColumn(PathNode from, int x, int z) {
-        check(from, x, z);
-        if ((columnBits & columnBit(x, z)) == 0L) {
-            return false;
-        }
-        column.clear();
-        for (int i = 0; i < count; i++) {
-            if (xs[i] == x && zs[i] == z) {
-                column.putIfAbsent(ys[i], values[i]);
-            }
-        }
-        return !column.isEmpty();
+        return head != null && editedHeights[columnIndex(from, x, z)] != 0L;
     }
 
     /** 表は{@link #prepare}した節点の周りしか持たない。外れた読みは黙って掘る前の地形を返してしまう。 */
-    private void check(PathNode from, int x, int z) {
+    private int columnIndex(PathNode from, int x, int z) {
         if (from != prepared) {
             throw new IllegalStateException("read from " + from.x + "," + from.y + "," + from.z
                     + " while the edits are prepared around " + prepared.x + "," + prepared.y + "," + prepared.z);
         }
-        if (near(from, x, z, builtReach)) {
-            return;
+        int dx = x - from.x;
+        int dz = z - from.z;
+        if (Math.abs(dx) > builtReach || Math.abs(dz) > builtReach) {
+            if (Math.abs(dx) > REACH || Math.abs(dz) > REACH) {
+                throw new IllegalStateException("read of " + x + "," + z + " is farther than " + REACH
+                        + " columns from " + from.x + "," + from.z);
+            }
+            build(REACH);
         }
-        if (!near(from, x, z, REACH)) {
-            throw new IllegalStateException("read of " + x + "," + z + " is farther than " + REACH
-                    + " columns from " + from.x + "," + from.y + "," + from.z);
-        }
-        build(REACH);
+        return index(dx, dz);
     }
 
-    private void addDug(int bits, int x, int baseY, int z) {
+    private void addDug(int column, int bits, int baseY) {
         while (bits != 0) {
-            add(x, baseY + Integer.numberOfTrailingZeros(bits), z, PlannedCellSource.REMOVED);
+            add(column, baseY + Integer.numberOfTrailingZeros(bits), false);
             bits &= bits - 1;
         }
     }
 
-    private void add(int x, int y, int z, long value) {
-        if (count == xs.length) {
-            int size = count * 2;
-            xs = Arrays.copyOf(xs, size);
-            ys = Arrays.copyOf(ys, size);
-            zs = Arrays.copyOf(zs, size);
-            values = Arrays.copyOf(values, size);
+    private void add(int column, int y, boolean placed) {
+        long edits = editedHeights[column];
+        if (edits == 0L) {
+            editedColumns[editedCount++] = column;
+            baseYs[column] = y - Long.SIZE / 2;
+            placedHeights[column] = 0L;
         }
-        xs[count] = x;
-        ys[count] = y;
-        zs[count] = z;
-        values[count] = value;
-        count++;
-        cellBits |= cellBit(x, y, z);
-        columnBits |= columnBit(x, z);
+        int dy = y - baseYs[column];
+        if (dy >= 0 && dy < Long.SIZE) {
+            // 新しい手から集めるため、先に書いたセルを上書きしない
+            long bit = 1L << dy;
+            if ((edits & bit) != 0L) {
+                return;
+            }
+            editedHeights[column] = edits | bit;
+            if (placed) {
+                placedHeights[column] |= bit;
+            }
+        } else {
+            hasDistantEdits[column] = true;
+            distantEdits.putIfAbsent(distantKey(column, y), placed ? PlannedCellSource.PLACED : PlannedCellSource.REMOVED);
+        }
     }
 
-    private static long cellBit(int x, int y, int z) {
-        int h = x * 0x9E3779B1 + y * 0x7FEB352D + z * 0x85EBCA77;
-        return 1L << (h ^ (h >>> 16));
+    private static long distantKey(int column, int y) {
+        return (long) y * COLUMNS + column;
     }
 
-    private static long columnBit(int x, int z) {
-        int h = x * 0x9E3779B1 + z * 0x85EBCA77;
-        return 1L << (h ^ (h >>> 16));
+    private static int index(int dx, int dz) {
+        return (dx + REACH) * DIAMETER + dz + REACH;
     }
 
     private static boolean near(PathNode center, int x, int z, int reach) {
         return Math.abs(x - center.x) <= reach && Math.abs(z - center.z) <= reach;
     }
 
-    /** 着いた手が地形を変えたか。 */
-    private static boolean edits(PathNode node) {
-        return node.digMask != 0L || !node.mounted && places(node.kind);
-    }
-
     private static boolean places(MoveKind kind) {
         return kind == MoveKind.BRIDGE || kind == MoveKind.PILLAR;
     }
 
-    private static int offset(int dy, BlockPos cell) {
+    private static int offset(int x, int y, int z, int dy) {
         if (dy < 0 || dy >= FROM_COLUMN_SHIFT) {
-            throw new IllegalStateException("dig cell " + cell + " is " + dy + " blocks from the base of its column");
+            throw new IllegalStateException("dig cell " + x + "," + y + "," + z
+                    + " is " + dy + " blocks from the base of its column");
         }
         return dy;
     }

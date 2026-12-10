@@ -19,12 +19,12 @@ final class WaterMoves {
      * 水中を泳いで進む。足場を要求しないのが{@link GroundMoves#addTraverse}との違いで、これが無いと
      * 海は「水底まで降りて歩く」か「水面の上にブロックを置いて渡る」でしか越えられない。
      */
-    void addSwim(PathNode from, int dx, int dz) {
+    void addSwim(PathNode from, int dx, int dz, boolean standableFloor) {
         int x = from.x + dx;
         int y = from.y;
         int z = from.z + dz;
 
-        if (CellData.standable(owner.pathCell(from, x, y - 1, z))) {
+        if (standableFloor) {
             // 足場があるなら同じ移動をTraverse側が作る。2種類のMoveKindで二重に作らない
             return;
         }
@@ -43,12 +43,12 @@ final class WaterMoves {
      * <p>角2セルの通行可能性を求めるのは{@link GroundMoves#addDiagonalTraverse}と同じ理由
      * （体が壁の角をすり抜けないように）。
      */
-    void addDiagonalSwim(PathNode from, int dx, int dz) {
+    void addDiagonalSwim(PathNode from, int dx, int dz, boolean standableFloor) {
         int x = from.x + dx;
         int y = from.y;
         int z = from.z + dz;
 
-        if (CellData.standable(owner.pathCell(from, x, y - 1, z))) {
+        if (standableFloor) {
             // 足場があるなら同じ移動をDiagonalTraverse側が作る。2種類のMoveKindで二重に作らない
             return;
         }
