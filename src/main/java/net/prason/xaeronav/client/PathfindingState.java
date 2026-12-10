@@ -108,6 +108,60 @@ public final class PathfindingState {
     static final double MIN_EXTEND_PROGRESS_BLOCKS = 12.0;
 
     /**
+     * 経路を確定させた先端の先に、まだ実地形が見えている幅（ブロック）。天井のある次元では、区間をプレイヤーから
+     * 「窓 − これ」の所で切り、その先は次の継ぎ足しで決め直す。
+     *
+     * <p>探索が実地形を知っているのは読み込み済みの窓の中だけ。窓の縁まで一度に確定させると、次の継ぎ足しは先端の先の
+     * 数十ブロックしか実地形を見られず、先端が選んだ高さ帯から抜けられない。ネザー初見では、先端が溶岩の海の高さへ
+     * 降りたあと、上の岩棚を行く方が安いと窓の中に見えていても、継ぎ足しが先端から溶岩の上に橋を200ブロック架け続けた。
+     */
+    static final int COMMIT_SIGHT_BLOCKS = 96;
+
+    /** 確定させた先端がプレイヤーからこれ以上手前に来たら継ぎ足す（{@link #commitLead}からの差、ブロック）。 */
+    static final int COMMIT_EXTEND_MARGIN_BLOCKS = 32;
+
+    /**
+     * 確定させる先の下限（ブロック）。継ぎ足しを始める距離（これ−{@link #COMMIT_EXTEND_MARGIN_BLOCKS}）が
+     * {@link #EXTEND_DISTANCE_BLOCKS}より手前だと、継ぎ足しを待っている間に「打ち切られた末端に近づいた」引き直しが
+     * 先に走り、経路を足元から作り直し続ける（窓160では窓−見える幅が64しかない）。
+     */
+    static final int MIN_COMMIT_LEAD_BLOCKS = (int) EXTEND_DISTANCE_BLOCKS + COMMIT_EXTEND_MARGIN_BLOCKS + 16;
+
+    /**
+     * 経路を確定させてよいプレイヤーからの水平距離（ブロック）。天井の無い次元では切らない。
+     *
+     * <p>航法グラフの窓の中心からではなくプレイヤーから測る。窓は探索がガイドを求めたときにしか組み直されないので
+     * （{@link NavGraphGuide#forGoal}）、窓の中心から測ると継ぎ足しを待つ間は窓が動かず、先端までの距離が縮まないまま
+     * 「打ち切られた末端に近づいた」引き直しが毎回先に走る（実機: 継ぎ足し9回に引き直し7回）。
+     *
+     * @param window 航法グラフの窓の半径（{@link NavGraphGuide#window}）。メモリが少ないと狭くなる
+     */
+    static int commitLead(boolean ceilingDimension, int window) {
+        return ceilingDimension ? Math.max(MIN_COMMIT_LEAD_BLOCKS, window - COMMIT_SIGHT_BLOCKS) : Integer.MAX_VALUE;
+    }
+
+    /**
+     * {@code result}を、{@code origin}から水平{@code lead}を最初に越える手の手前で切る。1手は必ず残す。
+     *
+     * <p>切った経路は、元の探索がどう終わったかに関わらず{@link PathResult.Termination#NODE_BUDGET}（末端から先へ伸ばしてよい）
+     * にする。届いた扱いのまま目的地への経路として見せると切った所に着いた時点で到着になり（{@code checkArrival}）、
+     * 行き止まり（{@code EXHAUSTED}）のままだと切った末端から継ぎ足せない（{@code Extend#extendableTail}）が、
+     * 先は切っただけでまだ決めていない。
+     */
+    static PathResult withinCommitLead(PathResult result, BlockPos origin, int lead) {
+        List<PathStep> steps = result.steps();
+        int keep = 0;
+        while (keep < steps.size() && BlockDistance.horizontal(origin, steps.get(keep).pos()) <= lead) {
+            keep++;
+        }
+        if (keep == steps.size()) {
+            return result;
+        }
+        return new PathResult(steps.subList(0, Math.max(1, keep)), PathResult.Termination.NODE_BUDGET, result.expandedNodes(),
+                result.distinctNodes(), result.limitsHeld());
+    }
+
+    /**
      * 遠い目的地で、航法グラフが初めて組み上がるのを待つ上限（ミリ秒）。
      *
      * <p>待たずに3D粗層や中間目標で引くと、地図の読み込み・3D粗層・航法グラフが揃うたびに線が描き変わり、
@@ -2291,7 +2345,9 @@ public final class PathfindingState {
             // 未到達＝範囲が狭いではないし、水平マージンには専用の倍率が掛かっている
             noteDetailOutcome(r, result);
         }
-        if (keepShownPath(r, result)) {
+        // 後ろへ向かうかは切る前の結果全体で決める。切るのは見せて歩かせる経路だけ
+        PathResult committed = committedPart(r, result);
+        if (keepShownPath(r, committed)) {
             return;
         }
         if (leadsBackward(result, r.currentGoal())) {
@@ -2302,12 +2358,12 @@ public final class PathfindingState {
         // 新しい経路に対する合流可否は測り直しになる。前の経路で失敗した記録は持ち越さない
         splice.clearBlock();
         TickLaps.measure("shape check", () -> RouteExplain.log("recalculate:" + r.trigger(), r.level(), r.start(),
-                r.plan().target(), r.currentGoal(), result, r.prepared(),
+                r.plan().target(), r.currentGoal(), committed, r.prepared(),
                 r.goalGuide() == null ? null : r.goalGuide().costToGo(), r.view(),
                 r.tuning().movementOptions(), r.renderRadius()));
         TickLaps.measure("regression check",
-                () -> noteRouteRegression(r.trigger(), r.forced(), r.start(), r.currentGoal(), result));
-        displayed = new DisplayedPath(result, r.plan().mode(), r.plan().waypointIndex());
+                () -> noteRouteRegression(r.trigger(), r.forced(), r.start(), r.currentGoal(), committed));
+        displayed = new DisplayedPath(committed, r.plan().mode(), r.plan().waypointIndex());
     }
 
     /** 地上の詳細探索の結果から、再挑戦の予約と詰みの判定を進める。 */
@@ -2331,7 +2387,24 @@ public final class PathfindingState {
         }
     }
 
-    /** 未到達の結果より、いま出ている経路を残すべきか（{@link #pathWorthKeeping}参照）。 */
+    /**
+     * 再計算の結果のうち、確定させて見せる部分（{@link #withinCommitLead}）。目的地まで届いた経路は窓の中の実地形だけで
+     * 引けているので切らない。
+     */
+    private static PathResult committedPart(Recalc r, PathResult result) {
+        if (r.plan().mode() == PathMode.TO_SURFACE || r.plan().mode() == PathMode.GOAL && result.complete()) {
+            return result;
+        }
+        return withinCommitLead(result, r.start(),
+                commitLead(r.level().dimensionType().hasCeiling(), NavGraphGuide.window(r.renderRadius())));
+    }
+
+    /**
+     * 未到達の結果より、いま出ている経路を残すべきか（{@link #pathWorthKeeping}参照）。
+     *
+     * @param result 再計算の結果のうち実際に見せる部分（{@link #committedPart}）。表示中の経路も切ってあるので、比べるのは
+     *               切った方どうし（切る前の長い結果と比べると、手前で打ち切られた結果でも先まで引けているように見える）
+     */
     private boolean keepShownPath(Recalc r, PathResult result) {
         DisplayedPath worthKeeping = r.worthKeeping();
         if (result.complete() || worthKeeping == null || displayed != worthKeeping) {

@@ -211,7 +211,8 @@ final class Extend {
         if (XaeroNavConfig.INSTANCE.deepLookAheadEnabled()) {
             // 案内として意味のある長さぶん読み込み済みの土地が残っているときだけ伸ばす。
             // renderRadiusぎりぎりまで許すと、目標が読み込み済み正方形の外へ出る（extendLeadを参照）
-            return extendLead(player, end, renderRadius) >= PathfindingState.MIN_DETAIL_REACH_BLOCKS;
+            return extendLead(player, end, renderRadius) >= PathfindingState.MIN_DETAIL_REACH_BLOCKS
+                    && !committedFarEnough(player.blockPosition(), end, renderRadius);
         }
         double lead = Math.min(PathfindingState.EXTEND_DISTANCE_BLOCKS, pathLength(steps));
         return PathfindingState.distanceTo(player.position(), end) <= lead;
@@ -243,6 +244,11 @@ final class Extend {
             return "waiting for map load (pending regions " + pendingRegions + ")";
         }
         if (XaeroNavConfig.INSTANCE.deepLookAheadEnabled()) {
+            if (committedFarEnough(player.blockPosition(), end, renderRadius)) {
+                return "the end is " + Math.round(BlockDistance.horizontal(player.blockPosition(), end))
+                        + " blocks ahead, extends within " + (commitLead(renderRadius)
+                        - PathfindingState.COMMIT_EXTEND_MARGIN_BLOCKS);
+            }
             return "not enough loaded room (left " + extendLead(player, end, renderRadius)
                     + " blocks, need " + PathfindingState.MIN_DETAIL_REACH_BLOCKS + ")";
         }
@@ -267,6 +273,18 @@ final class Extend {
             case REACHED_GOAL, NODE_BUDGET, TIME_LIMIT -> true;
             case EXHAUSTED, CANCELLED -> false;
         };
+    }
+
+    private static int commitLead(int renderRadius) {
+        Level level = Minecraft.getInstance().level;
+        return PathfindingState.commitLead(level != null && level.dimensionType().hasCeiling(),
+                NavGraphGuide.window(renderRadius));
+    }
+
+    /** 確定させた先端がまだ十分先にあり、継ぎ足しを待つか（{@link PathfindingState#COMMIT_SIGHT_BLOCKS}）。 */
+    private static boolean committedFarEnough(BlockPos origin, BlockPos end, int renderRadius) {
+        return BlockDistance.horizontal(origin, end)
+                > (double) commitLead(renderRadius) - PathfindingState.COMMIT_EXTEND_MARGIN_BLOCKS;
     }
 
     /**
@@ -495,20 +513,32 @@ final class Extend {
             // 未到達でも引けたぶんは繋ぐ。recalculate側は元々そうしている（暫定経路）。
             // 捨ててしまうと、読み込み済みの縁まで引けていた経路を毎回無駄にすることになる
             // 繋ぎ目はここ（手前の末端）。落ち着いてから解き直す（{@link SeamRepair}）
+            // 確定させるのはプレイヤーから決めた距離まで。その先は先端の先の実地形が見えてから決め直す。
+            // 目的地まで届いた区間は窓の中の実地形だけで引けているので切らない
+            PathResult committed = reachesGoal && result.complete() ? result
+                    : PathfindingState.withinCommitLead(result, playerAt, commitLead(renderRadius));
+            List<PathStep> committedTail = committed.steps();
+            if (committed != result && BlockDistance.horizontal(from, committedTail.get(committedTail.size() - 1).pos())
+                    < PathfindingState.MIN_EXTEND_PROGRESS_BLOCKS) {
+                // 確定させる距離の外へ膨らんでから戻る区間だと、切った残りが数ブロックになる。繋ぐと毎tick数ブロックずつ
+                // 探索を投げ続けるので、歩いて先端が近づくまで待つ（新しい窓は探索が求めるまで組み直されないので待たない）
+                blockExtend(from, playerAt);
+                return;
+            }
             SeamRepair.Loop loop = TickLaps.measure("loop detection",
-                    () -> noteLoop(steps, tail, PathProgress.INSTANCE.indexFor(current.result()) + 1,
-                            target, result, navGraphGuided));
-            TickLaps.measure("retreat check", () -> noteRetreatingTail(from, tail.get(tail.size() - 1).pos(),
-                    currentGoal, target, result, goalGuide));
+                    () -> noteLoop(steps, committedTail, PathProgress.INSTANCE.indexFor(current.result()) + 1,
+                            target, committed, navGraphGuided));
+            TickLaps.measure("retreat check", () -> noteRetreatingTail(from,
+                    committedTail.get(committedTail.size() - 1).pos(), currentGoal, target, committed, goalGuide));
             seamRepair.queue(from);
             if (loop != null) {
                 seamRepair.queueLoop(loop);
             }
-            RouteExplain.log("extend", level, from, target, currentGoal, result, prepared,
+            RouteExplain.log("extend", level, from, target, currentGoal, committed, prepared,
                     goalGuide == null ? null : goalGuide.costToGo(), view,
                     tuning.movementOptions(), renderRadius);
             TickLaps.measure("extend append",
-                    () -> host.setDisplayed(append(current, result, newWaypointIndex, reachesGoal)));
+                    () -> host.setDisplayed(append(current, committed, newWaypointIndex, reachesGoal)));
             blockedAt = null;
             blockedFrom = null;
             blockedGuide = null;
