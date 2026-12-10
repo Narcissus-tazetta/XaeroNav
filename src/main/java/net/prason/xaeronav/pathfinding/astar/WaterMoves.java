@@ -24,7 +24,7 @@ final class WaterMoves {
         int y = from.y;
         int z = from.z + dz;
 
-        if (CellData.standable(owner.view.cell(x, y - 1, z))) {
+        if (CellData.standable(owner.pathCell(from, x, y - 1, z))) {
             // 足場があるなら同じ移動をTraverse側が作る。2種類のMoveKindで二重に作らない
             return;
         }
@@ -48,7 +48,7 @@ final class WaterMoves {
         int y = from.y;
         int z = from.z + dz;
 
-        if (CellData.standable(owner.view.cell(x, y - 1, z))) {
+        if (CellData.standable(owner.pathCell(from, x, y - 1, z))) {
             // 足場があるなら同じ移動をDiagonalTraverse側が作る。2種類のMoveKindで二重に作らない
             return;
         }
@@ -109,7 +109,7 @@ final class WaterMoves {
         int y = from.y + 1;
         int z = from.z + dz;
 
-        if (CellData.standable(owner.view.cell(x, y - 1, z))) {
+        if (CellData.standable(owner.pathCell(from, x, y - 1, z))) {
             // 足場があるなら同じ移動をDiagonalAscend側が作る。2種類のMoveKindで二重に作らない
             return;
         }

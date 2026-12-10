@@ -104,6 +104,30 @@ final class PathNode {
      */
     double submergedTicks;
 
+    /**
+     * ここより前の経路で地形を変えた（掘った・置いた）手のうち、最も近い節点。無ければnull。展開したときに書く。
+     * {@link PathEdits}が{@link #previous}を全部辿らず、変えた手だけを1回の参照ずつ飛び石で辿るのに使う
+     * （{@code previous}を経由すると1手に2回の参照になり、展開ごとに辿るぶんがそのまま倍になる）。
+     *
+     * <p>{@link #bridgeRun}と同じく<b>このノードの同一性には含まれない</b>。
+     */
+    PathNode priorEdit;
+
+    /**
+     * この手が掘ったセル。到着した列の{@code y}からの高さを下位32ビット、{@link MoveKind#ASCEND}の踏み切り地点の列の
+     * {@code previous.y + 2}からの高さを上位32ビットに持つ（掘るセルはこの2列にしか無い——{@code collectDigCells}）。
+     * {@link PathEdits}が祖先を辿るたびに掘ったセルを計算し直すと、それだけで探索1回に千万回を超えた。
+     * 展開したときに書く（それまでは0）。
+     */
+    long digMask;
+
+    /** 地形を変えた手だけに書く、飛ばし読みの梯子（{@code PathEdits#link}）。経路の始点から数えた変えた手の番号。 */
+    int editDepth;
+    /** 梯子でまとめた手を飛ばした先の、地形を変えた節点。 */
+    PathNode editSkip;
+    /** 梯子でまとめた手が変えた列の範囲。x・zの最小・最大を、この節点からの16ビットの差で持つ。 */
+    long editSpan;
+
     /** {@link BinaryHeapOpenSet}内での位置。decrease-keyに必要。-1はオープンセット外を表す。 */
     int heapPosition = -1;
 

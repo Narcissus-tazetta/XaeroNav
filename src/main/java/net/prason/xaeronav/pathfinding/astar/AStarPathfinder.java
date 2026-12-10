@@ -157,6 +157,8 @@ public final class AStarPathfinder {
      * @return 展開したノードの数。打ち切られたら負
      */
     int exhaust(long[] seeds, int count, int goalX, int goalZ, BooleanSupplier cancelled) {
+        // 航法グラフの辺はセルごとの移動の集合で、どの種から先に届いたかに依って変わってはいけない
+        edits.stopTracking();
         surfaceGoal = false;
         goalRadius = 0;
         this.goalX = goalX;
@@ -194,6 +196,7 @@ public final class AStarPathfinder {
 
     /** 縦走査と、その結果の列ごとの覚え書き。探索1回ぶんで使い捨てる。 */
     final ColumnScans scans;
+    private final PathEdits edits = new PathEdits(this);
 
     /** 連続して架けてよい橋の長さ（ブロック）。0なら無制限。{@link CellSource#maxBridgeRunBlocks()}。 */
     final int maxBridgeRun;
@@ -955,11 +958,20 @@ public final class AStarPathfinder {
      */
     private List<BlockPos> digCells(PathNode from, PathNode to) {
         List<BlockPos> cells = new ArrayList<>();
-        switch (to.kind) {
-            case DESCEND, SWIM_DESCEND -> descendingBodyCost(to.x, from.y, to.z, cells);
+        collectDigCells(from, to.x, to.y, to.z, to.kind, cells);
+        return List.copyOf(cells);
+    }
+
+    /**
+     * {@code from}から({@code x},{@code y},{@code z})へ{@code kind}で動くときに壊すセルを{@code cells}へ足す。
+     * 掘るセルはすべて到着先の列か、{@code ASCEND}の踏み切り地点の列にある（{@link PathEdits}がこれを前提に列で絞る）。
+     */
+    void collectDigCells(PathNode from, int x, int y, int z, MoveKind kind, List<BlockPos> cells) {
+        switch (kind) {
+            case DESCEND, SWIM_DESCEND -> descendingBodyCost(x, from.y, z, cells);
             case ASCEND -> {
                 columnCost(from.x, from.y + 2, from.y + 2, from.z, cells);
-                standingBodyCost(to.x, to.y, to.z, cells);
+                standingBodyCost(x, y, z, cells);
             }
             // 斜め昇降は掘削を許可しない（addDiagonalAscend/addDiagonalDescendがclearWithoutDiggingで
             // 事前に確認済み）。デフォルト分岐に流すと、頭上の落下ブロック連鎖を拾って「払っていない
@@ -969,9 +981,8 @@ public final class AStarPathfinder {
             // 登るために掘るのは新しい頭になるセルだけ。到着地点の身体2セルを数えると、
             // 元の頭（既に通れることが確認済み）まで掘削セルとして表示されてしまう
             case PILLAR -> columnCost(from.x, from.y + 2, from.y + 2, from.z, cells);
-            default -> standingBodyCost(to.x, to.y, to.z, cells);
+            default -> standingBodyCost(x, y, z, cells);
         }
-        return List.copyOf(cells);
     }
 
     private PathNode node(int x, int y, int z) {
@@ -1067,6 +1078,7 @@ public final class AStarPathfinder {
             mountMoves.expand(current);
             return;
         }
+        edits.prepare(current);
         for (int i = 0; i < CARDINAL_DX.length; i++) {
             int dx = CARDINAL_DX[i];
             int dz = CARDINAL_DZ[i];
@@ -1109,10 +1121,28 @@ public final class AStarPathfinder {
         for (int i = 0; i < CARDINAL_DX.length; i++) {
             int dx = CARDINAL_DX[i];
             int dz = CARDINAL_DZ[i];
-            int obstacleY = scans.firstNonAirBelow(current.x + dx, current.y - 1, current.z + dz);
+            int obstacleY = edits.firstNonAirBelow(current, current.x + dx, current.y - 1, current.z + dz);
             groundMoves.addFall(current, dx, dz, obstacleY);
             buildMoves.addBridge(current, dx, dz, obstacleY);
         }
+    }
+
+    /**
+     * {@code from}まで歩いた時点の地形。経路が先に掘った・置いたセルを反映する（{@link PathEdits}）。
+     * 床・立っているセル・設置先・着地点を読むときは{@code view.cell}ではなくこちらを使う。
+     */
+    long pathCell(PathNode from, int x, int y, int z) {
+        return edits.cell(from, x, y, z);
+    }
+
+    /** 経路が列({@code x},{@code z})のどこかを掘ったか置いたか。 */
+    boolean pathEditedColumn(PathNode from, int x, int z) {
+        return edits.columnEdited(from, x, z);
+    }
+
+    /** {@link ColumnScans#firstNonAirBelow}の、{@code from}まで歩いた時点の版。 */
+    int firstNonAirBelow(PathNode from, int x, int topY, int z) {
+        return edits.firstNonAirBelow(from, x, topY, z);
     }
 
     /**

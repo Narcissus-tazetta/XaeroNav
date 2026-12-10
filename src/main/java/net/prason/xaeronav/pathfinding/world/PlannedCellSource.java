@@ -16,8 +16,10 @@ import net.prason.xaeronav.rail.CartRide;
  * <p>ワールドは書き換えない。構築時に委譲先も読まない（差分だけを持つ）。
  */
 public final class PlannedCellSource implements CellSource {
-    private static final long REMOVED = CellData.PRESENT | CellData.PASSABLE_EMPTY | CellData.REPLACEABLE;
-    private static final long PLACED = CellData.withDigTicks(CellData.PRESENT | CellData.STANDABLE,
+    /** 掘った跡。1回の探索の中で自分が掘ったセルも同じ値で読む（{@code PathEdits}）。 */
+    public static final long REMOVED = CellData.PRESENT | CellData.PASSABLE_EMPTY | CellData.REPLACEABLE;
+    /** 置いたブロック。{@link #REMOVED}と同じく、1回の探索の中で自分が置いたセルにも使う。 */
+    public static final long PLACED = CellData.withDigTicks(CellData.PRESENT | CellData.STANDABLE,
             Double.POSITIVE_INFINITY);
     private final CellSource source;
     private final Long2LongOpenHashMap changes = new Long2LongOpenHashMap();

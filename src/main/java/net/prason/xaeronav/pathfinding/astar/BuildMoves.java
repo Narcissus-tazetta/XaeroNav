@@ -42,7 +42,7 @@ final class BuildMoves {
         int y = from.y;
         int z = from.z + dz;
 
-        long floorCell = owner.view.cell(x, y - 1, z);
+        long floorCell = owner.pathCell(from, x, y - 1, z);
         boolean overLava = CellData.lava(floorCell);
         // 当たり判定が無いことと、そこへ置けることは別。しだれツタ・ねじれツタ・松明・レールは
         // 体が通り抜けられるがreplaceableではないので、狙って置いても隣のセルへ飛ぶ
@@ -76,7 +76,7 @@ final class BuildMoves {
                 voidBelow = true;
                 dropBelow = owner.view.fatalFallBlocks();
             } else {
-                long obstacle = owner.view.cell(x, obstacleY, z);
+                long obstacle = owner.pathCell(from, x, obstacleY, z);
                 if (CellData.water(obstacle)) {
                     return;
                 }
@@ -248,7 +248,8 @@ final class BuildMoves {
         if (placedBudgetExceeded(from)) {
             return;
         }
-        long standing = owner.view.cell(from.x, from.y, from.z);
+        // 掘った穴の中で積むには、掘った跡として読む必要がある（掘る前の石のままだと置けないと判定する）
+        long standing = owner.pathCell(from, from.x, from.y, from.z);
         // 置く先は自分がいるセルそのもの。梯子・ツタに掴まっている間は onGround() が false で
         // jumpFromGround() が呼ばれず（LivingEntity#aiStep）、掴まったまま接地していても
         // handleOnClimbable が水平・下向きの速度を±0.15に固定するので、跳んで積む動作が成立しない

@@ -32,7 +32,7 @@ final class GroundMoves {
         int y = from.y;
         int z = from.z + dz;
 
-        if (!CellData.standable(owner.view.cell(x, y - 1, z))) {
+        if (!CellData.standable(owner.pathCell(from, x, y - 1, z))) {
             return;
         }
         double bodyCost = owner.standingBodyCost(x, y, z, null);
@@ -55,7 +55,7 @@ final class GroundMoves {
         int y = from.y;
         int z = from.z + dz;
 
-        if (!CellData.standable(owner.view.cell(x, y - 1, z))) {
+        if (!CellData.standable(owner.pathCell(from, x, y - 1, z))) {
             return;
         }
         if (!owner.clearWithoutDigging(from.x + dx, y, from.z) || !owner.clearWithoutDigging(from.x, y, from.z + dz)) {
@@ -76,7 +76,7 @@ final class GroundMoves {
         int y = from.y + 1;
         int z = from.z + dz;
 
-        if (!CellData.standable(owner.view.cell(x, from.y, z))) {
+        if (!CellData.standable(owner.pathCell(from, x, from.y, z))) {
             return;
         }
         // 梯子・ツタに掴まったままではジャンプできない（addJumpGapと同じ理由：onGround()がfalseで
@@ -108,7 +108,7 @@ final class GroundMoves {
         // 水面へ踏み込む場合は足場が要らない。海岸は水面より1マス高いのが普通なので、
         // これが無いと岸から海に入る手段そのものが無くなる
         boolean intoWater = CellData.water(owner.view.cell(x, y, z));
-        if (!intoWater && !CellData.standable(owner.view.cell(x, y - 1, z))) {
+        if (!intoWater && !CellData.standable(owner.pathCell(from, x, y - 1, z))) {
             return;
         }
         double bodyCost = owner.descendingBodyCost(x, from.y, z, null);
@@ -136,7 +136,7 @@ final class GroundMoves {
         int y = from.y + 1;
         int z = from.z + dz;
 
-        if (!CellData.standable(owner.view.cell(x, from.y, z))) {
+        if (!CellData.standable(owner.pathCell(from, x, from.y, z))) {
             return;
         }
         // 梯子・ツタに掴まったままではジャンプできない（addJumpGapと同じ理由）
@@ -170,7 +170,7 @@ final class GroundMoves {
         int y = from.y - 1;
         int z = from.z + dz;
 
-        if (!CellData.standable(owner.view.cell(x, y - 1, z))) {
+        if (!CellData.standable(owner.pathCell(from, x, y - 1, z))) {
             return;
         }
         // 角2列を踏み出し高さで見る
@@ -231,10 +231,11 @@ final class GroundMoves {
             // 下が溶岩の隙間は跳ばない。跳躍は外せば落ちるという前提でコストを積んであるが、
             // 溶岩ではその「外したとき」が死なので、コストの多寡で釣り合う話ではなくなる。
             // 下が読めない（未ロード）隙間も同じ扱いにする——溶岩でないと言い切れない
-            if (owner.scans.lavaOrUnknownBelow(gapX, y, gapZ)) {
+            // 経路が手を入れた列は、掘った跡の下が見通せない（ColumnScansのメモは掘る前の地形）ので跳ばない
+            if (owner.scans.lavaOrUnknownBelow(gapX, y, gapZ) || owner.pathEditedColumn(from, gapX, gapZ)) {
                 return;
             }
-            int gapDrop = missDrop(gapX, y, gapZ);
+            int gapDrop = missDrop(from, gapX, y, gapZ);
             if (owner.avoidRiskyJumps && gapDrop >= owner.view.fatalFallBlocks()) {
                 // 外したら死ぬ隙間。溶岩と違って「その隙間の上を跳ぶ手そのものを永久に消す」のではなく、
                 // 回り込む道が一本も無いと分かったときだけ緩和の梯子が開ける（riskyJumpBlocked）
@@ -244,7 +245,7 @@ final class GroundMoves {
             dropRisk += ActionCosts.dropRiskPenalty(gapDrop, owner.view.fatalFallBlocks());
             int x = from.x + (gap + 1) * dx;
             int z = from.z + (gap + 1) * dz;
-            if (!CellData.standable(owner.view.cell(x, y - 1, z))) {
+            if (!CellData.standable(owner.pathCell(from, x, y - 1, z))) {
                 // まだ着地できない。隙間はもう1マス続く
                 continue;
             }
@@ -262,7 +263,7 @@ final class GroundMoves {
      */
     private boolean canTakeOff(PathNode from, int dx, int dz) {
         int y = from.y;
-        if (CellData.standable(owner.view.cell(from.x + dx, y - 1, from.z + dz))) {
+        if (CellData.standable(owner.pathCell(from, from.x + dx, y - 1, from.z + dz))) {
             // 隙間ではなく床がある。歩いて行けるならTraverseの方が安い
             return false;
         }
@@ -287,7 +288,7 @@ final class GroundMoves {
         // 呼ばれず（LivingEntity#aiStep）、掴まったまま接地していてもhandleOnClimbableが
         // 水平速度を±0.15に固定するので、疾走の0.286も踏み切り加算の0.2も残らない
         if (CellData.climbable(owner.view.cell(from.x, y, from.z))
-                || !CellData.standable(owner.view.cell(from.x, y - 1, from.z))) {
+                || !CellData.standable(owner.pathCell(from, from.x, y - 1, from.z))) {
             return false;
         }
         // 助走が要る。疾走の最高速度は静止から約5tick（≒1マス）かけて乗り、滞空中の加速は
@@ -319,14 +320,14 @@ final class GroundMoves {
      * 「意図して降りる」高さを見るのに対し、こちらは同じ落差を「跳んで外したとき」として見る。
      * 溶岩と未ロードは呼び出し側（{@code lavaOrUnknownBelow}）が先に弾いている。
      */
-    private int missDrop(int x, int y, int z) {
-        int obstacleY = owner.scans.firstNonAirBelow(x, y - 1, z);
+    private int missDrop(PathNode from, int x, int y, int z) {
+        int obstacleY = owner.firstNonAirBelow(from, x, y - 1, z);
         if (obstacleY == ColumnScans.NOTHING_BELOW || obstacleY == ColumnScans.UNREADABLE_BELOW) {
             // 未ロードは呼び出し側が既に弾いている。ここへは来ない想定だが、
             // 「読めない＝危険ではない」と倒さないよう明示しておく
             return owner.view.fatalFallBlocks();
         }
-        long obstacle = owner.view.cell(x, obstacleY, z);
+        long obstacle = owner.pathCell(from, x, obstacleY, z);
         if (CellData.water(obstacle)) {
             // 着水はバニラが落下距離をリセットするので、どれだけ落ちても死なない
             return 0;
@@ -343,7 +344,7 @@ final class GroundMoves {
     private boolean hasRunUp(PathNode from, int y, int dx, int dz) {
         int x = from.x - dx;
         int z = from.z - dz;
-        return CellData.standable(owner.view.cell(x, y - 1, z)) && owner.clearWithoutDigging(x, y, z);
+        return CellData.standable(owner.pathCell(from, x, y - 1, z)) && owner.clearWithoutDigging(x, y, z);
     }
 
     /**
@@ -355,7 +356,7 @@ final class GroundMoves {
         int y = from.y;
         int z = from.z + dz;
 
-        if (CellData.standable(owner.view.cell(x, y - 1, z))) {
+        if (CellData.standable(owner.pathCell(from, x, y - 1, z))) {
             // 足場があるなら同じ移動をTraverse側が作る
             return;
         }
@@ -402,14 +403,14 @@ final class GroundMoves {
         int x = from.x + dx;
         int z = from.z + dz;
         // 踏み出す先の2マスが空いていないと縁から出られない。落下中は掘れないので空気であること
-        if (!CellData.passableEmpty(owner.view.cell(x, from.y, z))
-                || !CellData.passableEmpty(owner.view.cell(x, from.y + 1, z))) {
+        if (!CellData.passableEmpty(owner.pathCell(from, x, from.y, z))
+                || !CellData.passableEmpty(owner.pathCell(from, x, from.y + 1, z))) {
             return;
         }
 
         // 縁を踏み出す動作も足元のブロックに減速される（落下中と着地後は無関係）
         double takeoff = owner.takeoffSpeedFactor(from.x, from.y, from.z);
-        long obstacle = owner.view.cell(x, obstacleY, z);
+        long obstacle = owner.pathCell(from, x, obstacleY, z);
         if (CellData.water(obstacle)) {
             owner.relax(from, x, obstacleY, z, ActionCosts.fallCost(from.y - obstacleY, takeoff),
                     MoveKind.FALL_TO_WATER);
