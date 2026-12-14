@@ -119,6 +119,8 @@
   "gui.xaeronav.config.lava_bridging_enabled": "溶岩上への足場設置を許可する（最後の手段）",
   "gui.xaeronav.config.lava_bridging_enabled.tooltip": "ONにすると、溶岩の真上へ直接足場を置くよう案内することがあります。設置に失敗すると即死します。",
   "gui.xaeronav.config.deep_look_ahead_enabled": "歩きながら経路を先へ伸ばし続ける",
+  "gui.xaeronav.config.nether_prefetch_enabled": "ネザーの先のチャンクを生成する（シングル）",
+  "gui.xaeronav.config.nether_prefetch_enabled.tooltip": "ONにすると、シングル（LAN公開中のホストを含む）では、目的地の方のネザーのチャンクを生成して経路の見積もりに使い、初めて通る場所での遠回りを減らします。生成したチャンクはワールドに保存されます（まだ無い所なら最初に約45MB、進む1000ブロックごとに約45MB）。",
   "gui.xaeronav.config.jump_gap_enabled": "最大3マスの隙間跳びを許可する",
   "gui.xaeronav.config.block_budget_enabled": "設置数を所持ブロック数までに制限する",
   "gui.xaeronav.config.fall_damage_tolerance_enabled": "体力の1/3までの落下ダメージを許容する",

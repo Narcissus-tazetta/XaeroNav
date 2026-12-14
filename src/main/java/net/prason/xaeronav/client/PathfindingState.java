@@ -327,6 +327,7 @@ public final class PathfindingState {
     private static final int WARM_UP_IDLE_TICKS = 200;
     // 天井のある次元の3D粗層。目的地ごとに1つ組み、継ぎ足しにも使い回す
     private final NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+    private final NetherPrefetch prefetch = new NetherPrefetch();
     // 天井の無い次元の航法グラフ。目的地ごとに組み、歩くにつれて窓の差分だけ組み足す
     private final NavGraphGuide navGraphGuide = new NavGraphGuide();
     // 航法グラフが初めて組み上がるのを待っている（NAV_GRAPH_WAIT_MILLIS）。クライアントスレッドだけが触る
@@ -990,6 +991,7 @@ public final class PathfindingState {
         this.surfaceLegFailedAt = null;
         this.coarseRoutes.reset();
         this.voxelGuide.clear();
+        this.prefetch.clear();
         this.navGraphGuide.clear();
         this.awaitingNavGraph = false;
         this.navGraphWaitStartedMillis = 0L;
@@ -1222,6 +1224,7 @@ public final class PathfindingState {
             tickNoticeCountdowns();
             BlockPos currentGoal = goal;
             if (currentGoal == null) {
+                prefetch.clear();
                 warmUpWhenIdle();
                 return;
             }
@@ -1236,6 +1239,14 @@ public final class PathfindingState {
                     clear();
                 }
                 return;
+            }
+            // 3D粗層は地図があるときだけ組まれる。地図が無ければ生成した床の受け手が無い
+            if (XaeroPresence.mapPresent()) {
+                TickLaps.measure("nether prefetch",
+                        () -> prefetch.tick(mc, mc.player.blockPosition(), currentGoal, voxelGuide));
+                judgeNetherWaitOnFullWindow(mc.player, currentGoal);
+            } else {
+                prefetch.clear();
             }
             if (TransitGuide.INSTANCE.holdsRoute()) {
                 // 電車が運んでいる間は歩きの経路に意味がない。引くと、動くたびに「経路から外れた」と引き直し続ける
@@ -1266,6 +1277,13 @@ public final class PathfindingState {
             // Xaeroの世界地図やインベントリを開いている間、プレイヤーは動けない。ここで止めないと
             // 地図を眺めているだけの間ずっと同じ入力に対する探索が走り続ける。
             if (ClientCompat.screen(mc) != null) {
+                if (awaitingNavGraph && prefetch.active()) {
+                    // 最初の計画の生成待ちは地図の上で始まることが多い（目的地を地図で決める）。閉じるまで止めると、
+                    // 届いた生成を組み込む手順が進まず、待ちの上限だけが過ぎる。生成待ちの判定（holdFirstPlan）より前の、
+                    // 3D粗層・航法グラフの組み上がり待ちも同じ——ここで止めると判定に一度も届かない
+                    recalculate("waiting for nether generation");
+                    return;
+                }
                 // 一度きりの再挑戦だけは通す。地図で目的地を指定してそのまま地図で経路を眺めるのは
                 // 一番ありがちな操作で、ここで止めると「通常マージンでは届かなかった」遠い目的地の
                 // 経路が地図を閉じるまで出てこない（他の再計算トリガーはどれもプレイヤーが動くことを
@@ -1306,6 +1324,22 @@ public final class PathfindingState {
             tickRouteTriggers(mc, currentGoal, shown);
         } finally {
             TickLaps.measure("view publish", () -> publishNavigationView());
+        }
+    }
+
+    /**
+     * 最初の線を先行窓で出した後、プレイヤー中心の窓が出来たら生成を待つかを決める（{@link NetherPrefetch#holdFirstPlan}）。
+     * 線を出した後は探索のきっかけが来るまで{@link #recalculate}が呼ばれないので、ここで見る。待つと決まれば
+     * 航法グラフ待ちと同じく毎tick呼び直し、解けたら引き直す（それまで表示中の線は残る）。
+     */
+    private void judgeNetherWaitOnFullWindow(Player player, BlockPos currentGoal) {
+        if (!prefetch.wantsFullWindowJudgement() || computing || awaitingNavGraph) {
+            return;
+        }
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        if (full != null && prefetch.holdFirstPlan(full, true, searchStart(player), currentGoal, false, voxelGuide,
+                navGraphGuide)) {
+            awaitingNavGraph = true;
         }
     }
 
@@ -2112,6 +2146,13 @@ public final class PathfindingState {
                 && !navGraphGuide.failedRecently()
                 && MonotonicTime.millis() - navGraphWaitStartedMillis <= NAV_GRAPH_WAIT_MILLIS;
         if (awaitingNavGraph) {
+            return;
+        }
+        if (navGraphGuided && goalGuide.costToGo() instanceof WindowField field
+                && prefetch.holdFirstPlan(field, navGraphGuide.latestFull(currentGoal) == field, start, currentGoal,
+                displayed == null, voxelGuide, navGraphGuide)) {
+            // 待つ間の表示と毎tickの呼び直しは航法グラフ待ちと同じ
+            awaitingNavGraph = true;
             return;
         }
 

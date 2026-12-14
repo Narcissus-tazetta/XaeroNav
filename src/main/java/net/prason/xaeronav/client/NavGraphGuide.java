@@ -182,7 +182,11 @@ final class NavGraphGuide {
         }
     }
 
-    private record Built(Key key, BlockPos center, WindowField field) {
+    /**
+     * @param farSource 窓の外の推定の出どころ（{@link Far#source}）。どの推定で組んだ窓かを見るためのもの
+     * @param ahead     最初の組み立てで先に出す、目的地へ寄せた小さい窓（{@link #AHEAD_RADIUS_SEVENTHS}）
+     */
+    private record Built(Key key, BlockPos center, WindowField field, @Nullable Object farSource, boolean ahead) {
     }
 
     /**
@@ -237,6 +241,7 @@ final class NavGraphGuide {
     private @Nullable NavGraph graph;
     private @Nullable Key graphKey;
     private @Nullable Object farSource;
+    private volatile boolean rebuildRequested;
     private FarField far = FarField.UNKNOWN;
     /** 段取りの1本だけが触る。目的地とグラフの条件が同じ間だけ覚える。 */
     private final LearnedFar learned = new LearnedFar();
@@ -276,10 +281,19 @@ final class NavGraphGuide {
                     + "(moved {} of {} blocks, player={})", Math.max(Math.abs(at.getX() - current.center().getX()),
                     Math.abs(at.getZ() - current.center().getZ())), rebuildMoveBlocks(mode), at.toShortString());
         }
-        if ((moved || stallRebuild || edgeRebuild) && !building && !failedRecently()) {
+        if ((moved || stallRebuild || edgeRebuild || rebuildRequested) && !building && !failedRecently()) {
+            rebuildRequested = false;
             start(level, player, key, at, far, mode);
         }
         return usable ? current.field() : null;
+    }
+
+    /**
+     * 次の{@link #forGoal}で、動いていなくても組み直す。窓の外の推定（3D粗層）を差し替えたのに、立ち止まって
+     * 待っている間は移動の引き金が立たないため（{@link NetherPrefetch#holdFirstPlan}）。
+     */
+    void requestRebuild() {
+        rebuildRequested = true;
     }
 
     /** 組み立てに失敗して、組み直しを見合わせている間か。この間は組み上がりを待たずに従来の探索で進めること。 */
@@ -294,6 +308,18 @@ final class NavGraphGuide {
     @Nullable WindowField latest(BlockPos goal) {
         Built current = built;
         return current != null && current.key().goal().equals(goal) ? current.field() : null;
+    }
+
+    /** いま出来上がっている、この目的地のプレイヤー中心の窓（先に出す小さい窓ではないもの）。無ければ{@code null}。 */
+    @Nullable WindowField latestFull(BlockPos goal) {
+        Built current = built;
+        return current != null && !current.ahead() && current.key().goal().equals(goal) ? current.field() : null;
+    }
+
+    /** いま出来上がっている、この目的地のガイドが、窓の外を何で見積もって組まれたか（{@link Far#source}）。無ければ{@code null}。 */
+    @Nullable Object latestFarSource(BlockPos goal) {
+        Built current = built;
+        return current != null && current.key().goal().equals(goal) ? current.farSource() : null;
     }
 
     /**
@@ -414,7 +440,7 @@ final class NavGraphGuide {
                             () -> generation.get() != myGeneration, !waiting ? null : ahead ->
                                     Minecraft.getInstance().execute(() -> {
                                 if (generation.get() == myGeneration && building) {
-                                    built = new Built(key, at, ahead);
+                                    built = new Built(key, at, ahead, farMap == null ? null : farMap.source(), true);
                                 }
                             }));
                     load.record(began, MonotonicTime.millis(), captureMillis, refreshed);
@@ -446,7 +472,7 @@ final class NavGraphGuide {
                         return;
                     }
                     failures = 0;
-                    built = new Built(key, at, refreshed.field());
+                    built = new Built(key, at, refreshed.field(), farMap == null ? null : farMap.source(), false);
                     retargeted = false;
                 }));
     }
@@ -569,6 +595,7 @@ final class NavGraphGuide {
         generation.incrementAndGet();
         built = null;
         building = false;
+        rebuildRequested = false;
         stalled = false;
         retargeted = false;
         nextStallRebuildMillis = 0L;

@@ -59,6 +59,7 @@ public final class XaeroNavConfig {
     private final NavConfigSpec.BoolValue lavaBridgingEnabled;
     private final NavConfigSpec.BoolValue deepLookAheadEnabled;
     private final NavConfigSpec.BoolValue costToGoGuideEnabled;
+    private final NavConfigSpec.BoolValue netherPrefetchEnabled;
     private final NavConfigSpec.EnumValue<RoutingMode> routingMode;
     private final NavConfigSpec.BoolValue fallDamageToleranceEnabled;
     private final NavConfigSpec.BoolValue avoidRiskyJumps;
@@ -186,6 +187,14 @@ public final class XaeroNavConfig {
                         "航法グラフが組み上がるまでは層1・3D粗層（粗い地図）の見積もりを使う",
                         "falseにすると航法グラフと層1の見積もりを使わず、幾何学的な直線距離だけに戻る（比較用・負荷を下げたいとき）")
                 .define("costToGoGuideEnabled", true);
+
+        netherPrefetchEnabled = spec
+                .comment("シングル（LAN公開中のホストを含む）のネザーで、目的地の方のチャンク（プレイヤーの周り約500ブロック）を先に生成させ、窓の外の見積もりに使うか",
+                        "初めて通るネザーでも、地図に無い地形を読んで遠回りや行き止まりを減らす。目的地と逆向きに出ようとする最初の1回だけは、",
+                        "生成が届くまで探索を待つ（多くは1〜数秒、最長12秒）",
+                        "生成したチャンクはワールドに保存される（1チャンク約11KB。まだ無い所なら最初に約45MB、進む1000ブロックごとに約45MB）。サーバーに接続しているときは何もしない",
+                        "falseにすると、地図と読み込み済みの範囲だけで見積もる（ワールドを増やしたくないとき・負荷を下げたいとき）")
+                .define("netherPrefetchEnabled", true);
 
         routingMode = spec
                 .comment("経路探索の重さと質の釣り合い（costToGoGuideEnabledがtrueのときに効く）",
@@ -407,6 +416,14 @@ public final class XaeroNavConfig {
 
     public void setCostToGoGuideEnabled(boolean value) {
         costToGoGuideEnabled.set(value);
+    }
+
+    public boolean netherPrefetchEnabled() {
+        return netherPrefetchEnabled.get();
+    }
+
+    public void setNetherPrefetchEnabled(boolean value) {
+        netherPrefetchEnabled.set(value);
     }
 
     public RoutingMode routingMode() {

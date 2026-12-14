@@ -9,6 +9,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.apache.logging.log4j.Logger;
+import org.jspecify.annotations.Nullable;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -65,6 +66,13 @@ final class NetherVoxelGuide {
      * これより短い間隔では払わない。
      */
     private static final long MIN_REBUILD_INTERVAL_MILLIS = 15_000L;
+    /**
+     * 生成が届いたぶんで組み直す数と、その間隔の下限。benchでは256枚ごと（50チャンク/秒で約5秒）に組み直して
+     * 最悪の真値比が1.1未満になった。{@link #MIN_REBUILD_INTERVAL_MILLIS}は地図を読み直す負担の歯止めなので、
+     * 生成の引き金には短い方を使う
+     */
+    private static final int REBUILD_GENERATED_CHUNKS = 256;
+    private static final long MIN_GENERATED_REBUILD_INTERVAL_MILLIS = 3_000L;
 
     /** Dijkstra専用の1本。探索用のワーカーを塞がないよう分ける。 */
     private final ExecutorService worker = DaemonThreads.singleThread("xaeronav-nether-voxel");
@@ -79,6 +87,7 @@ final class NetherVoxelGuide {
     /** 直前に組もうとした条件。同じ条件で失敗し続けても、地図読みを毎回払わないため。 */
     private Key attempted;
     private long nextAttemptMillis;
+    private long lastStartMillis;
 
     /**
      * この目的地について<b>これまでに地図から見えた</b>床のYの範囲。箱の高さはここから決める
@@ -134,6 +143,24 @@ final class NetherVoxelGuide {
     private final Long2ObjectOpenHashMap<int[]> rememberedSlices = new Long2ObjectOpenHashMap<>();
 
     /**
+     * 統合サーバーに生成させたチャンク（{@link NetherPrefetch}）の床（{@link #packFloor}）。地形そのものを全高で読んだので、
+     * 格子では全高を既知にする。地図の床（{@link #rememberedFloors}）と分けて持つのは、捨て方が違うため:
+     * 地図は読み直せば戻るが、生成した床は頼み直さないと戻らない。なのでチャンク単位で持ち、走査範囲の外へ出たチャンクだけ
+     * 丸ごと捨てる（{@link #keeps}が偽になったチャンクを{@link NetherPrefetch}は頼まない）。移動の設定（{@link Key}）が
+     * 変わっても地形は同じなので捨てない。
+     */
+    private final Long2ObjectOpenHashMap<long[]> generatedFloors = new Long2ObjectOpenHashMap<>();
+    /** 前回の走査範囲（チャンク座標、両端を含む）。まだ組んでいなければ{@code null}。 */
+    private int @Nullable [] scanChunks;
+    /** 前回組んでから届いた生成チャンクの数。{@link #REBUILD_GENERATED_CHUNKS}で組み直しの引き金になる。 */
+    private int generatedSinceBuild;
+    private long generatedTotal;
+    /** 次の{@link #forGoal}で、間隔を待たずに組み直す（{@link #requestRebuild}）。 */
+    private boolean rebuildRequested;
+    /** 直近の組み立てが、始点と目的地を含む最小の箱でさえ格子の上限を超えて諦めた。 */
+    private boolean tooLarge;
+
+    /**
      * 1回の読みで見えた床を全部覚えつつ、Yの範囲も測る。範囲は{@link #rememberFloors}で
      * 積み上げてから箱に使い、床そのものは{@link #rememberedFloors}へ入れて格子へ流す。
      */
@@ -184,7 +211,8 @@ final class NetherVoxelGuide {
     }
 
     /** 組み上がった表と、それを組んだときの箱・立っていた場所。 */
-    private record Built(Key key, SearchBounds box, BlockPos from, CostToGo costToGo) {
+    /** {@code generatedTotal}は組み始めた時点の{@link #generatedTotal}。生成のどこまでを含む表かを見るためのもの。 */
+    private record Built(Key key, SearchBounds box, BlockPos from, CostToGo costToGo, long generatedTotal) {
     }
 
     /**
@@ -205,11 +233,14 @@ final class NetherVoxelGuide {
         Key key = new Key(dimension, goal, lavaPassable);
         Built current = built;
         boolean usable = current != null && current.key().equals(key);
-        boolean stale = !usable || stalled || !insideBox(current.box(), player)
+        boolean generatedEnough = generatedSinceBuild >= REBUILD_GENERATED_CHUNKS;
+        boolean stale = !usable || stalled || rebuildRequested || generatedEnough || !insideBox(current.box(), player)
                 || BlockDistance.horizontal(current.from(), player) >= REBUILD_MOVE_BLOCKS;
         // 条件が変わったときだけ間隔を飛ばす。同じ条件のまま失敗し続けるとき、間隔が無いと
         // 探索のたびにメインスレッドで地図を読み直すことになる
-        boolean mayAttempt = !key.equals(attempted) || MonotonicTime.millis() >= nextAttemptMillis;
+        long now = MonotonicTime.millis();
+        boolean mayAttempt = !key.equals(attempted) || now >= nextAttemptMillis || rebuildRequested
+                || (generatedEnough && now >= lastStartMillis + MIN_GENERATED_REBUILD_INTERVAL_MILLIS);
         if (stale && !building && mayAttempt) {
             start(level, key, player);
         }
@@ -230,6 +261,62 @@ final class NetherVoxelGuide {
      */
     void noteStalled() {
         stalled = true;
+    }
+
+    /** 次の{@link #forGoal}で、間隔を待たずに組み直す（最初の計画を生成まで待たせたとき）。 */
+    void requestRebuild() {
+        rebuildRequested = true;
+    }
+
+    /** 組み上がっている表。航法グラフがどの表で組まれたか（{@link NavGraphGuide#latestFarSource}）と比べるためのもの。 */
+    @Nullable CostToGo current() {
+        Built current = built;
+        return current == null ? null : current.costToGo();
+    }
+
+    /** これまでに受け取った生成チャンクの数（目的地を変えるまで減らない）。 */
+    long generatedTotal() {
+        return generatedTotal;
+    }
+
+    /** 組み上がっている表が、受け取った生成チャンクのうち何枚目までを含むか。表が無ければ-1。 */
+    long generatedInBuilt() {
+        Built current = built;
+        return current == null ? -1L : current.generatedTotal();
+    }
+
+    /**
+     * 統合サーバーに生成させたチャンクの床（{@link #packFloor}）を受け取る。次の組み直しから格子に入る。
+     * <b>メインスレッドから呼ぶこと。</b>
+     */
+    void addGenerated(long chunk, long[] floors) {
+        generatedFloors.put(chunk, floors);
+        generatedSinceBuild++;
+        generatedTotal++;
+    }
+
+    /** 生成した床をいま持っているチャンクか。 */
+    boolean hasGenerated(long chunk) {
+        return generatedFloors.containsKey(chunk);
+    }
+
+    /** 届けても捨てずに持つチャンクか（前回の走査範囲の中。まだ組んでいなければ全部）。 */
+    /**
+     * 目的地が遠すぎて3D粗層を組めない（{@link VoxelTerrain#cellBlocksFor}が0）。生成した床の受け手が無く、走査範囲も
+     * 決まらないので{@link #keeps}が全部を残してしまう——先読みはこの間は頼まないこと。
+     */
+    boolean tooLarge() {
+        return tooLarge;
+    }
+
+    boolean keeps(long chunk) {
+        int[] range = scanChunks;
+        if (range == null) {
+            return true;
+        }
+        int x = PackedXZ.x(chunk);
+        int z = PackedXZ.z(chunk);
+        return x >= range[0] && x <= range[2] && z >= range[1] && z <= range[3];
     }
 
     private static boolean insideBox(SearchBounds box, BlockPos player) {
@@ -256,8 +343,11 @@ final class NetherVoxelGuide {
             *///?}
             Key key, BlockPos player) {
         stalled = false;
+        rebuildRequested = false;
+        generatedSinceBuild = 0;
         attempted = key;
-        nextAttemptMillis = MonotonicTime.millis() + MIN_REBUILD_INTERVAL_MILLIS;
+        lastStartMillis = MonotonicTime.millis();
+        nextAttemptMillis = lastStartMillis + MIN_REBUILD_INTERVAL_MILLIS;
         if (!XaeroPresence.mapPresent()) {
             return;
         }
@@ -272,7 +362,8 @@ final class NetherVoxelGuide {
         // 上限へ収まらないなら、地図を何百万セル走査しても最後に必ず捨てることになる。
         SearchBounds minimumBox = VoxelTerrain.boxFor(level, player, goal,
                 Math.min(player.getY(), goal.getY()), Math.max(player.getY(), goal.getY()));
-        if (VoxelTerrain.cellBlocksFor(minimumBox) == 0) {
+        tooLarge = VoxelTerrain.cellBlocksFor(minimumBox) == 0;
+        if (tooLarge) {
             LOGGER.debug("XaeroNav: 3D coarse layer area too large, skipping the map read ({})", minimumBox);
             return;
         }
@@ -293,14 +384,23 @@ final class NetherVoxelGuide {
         FloorRange range = new FloorRange(rememberedFloors);
         int floors = XaeroMapReader.forEachCaveFloor(minX, minZ, sizeX, sizeZ, referenceY,
                 SAMPLE_STEP, range, this::rememberSlice);
-        if (floors == 0 && rememberedFloors.isEmpty()) {
+        if (floors == 0 && rememberedFloors.isEmpty() && generatedFloors.isEmpty()) {
             // この範囲の地図をXaeroがまだ持っていない。床が1枚も無い格子から作る表は
             // 直線距離を一定倍しただけのもので、幾何ヒューリスティックと同じことしか言わない
             LOGGER.debug("XaeroNav: no map data for the 3D coarse layer ({}, {})", minX, minZ);
             return;
         }
         rememberFloors(key, range);
-        SearchBounds box = VoxelTerrain.boxFor(level, player, goal, floorLowest, floorHighest);
+        int lowest = floorLowest;
+        int highest = floorHighest;
+        for (long[] chunkFloors : generatedFloors.values()) {
+            for (long floor : chunkFloors) {
+                int y = unpackY(floor);
+                lowest = Math.min(lowest, y);
+                highest = Math.max(highest, y);
+            }
+        }
+        SearchBounds box = VoxelTerrain.boxFor(level, player, goal, lowest, highest);
         VoxelTerrain terrain = VoxelTerrain.of(box, key.lavaPassable());
         if (terrain == null) {
             // 目的地が遠すぎて、いちばん粗い格子でも収まらない
@@ -312,16 +412,26 @@ final class NetherVoxelGuide {
             long floor = remembered.nextLong();
             terrain.markFloor(unpackX(floor), unpackZ(floor), unpackY(floor), unpackLava(floor));
         }
+        for (long[] chunkFloors : generatedFloors.values()) {
+            for (long floor : chunkFloors) {
+                terrain.markFloor(unpackX(floor), unpackZ(floor), unpackY(floor), unpackLava(floor));
+            }
+        }
         long read = MonotonicTime.millis() - began;
         int rememberedCount = rememberedFloors.size();
         // 組み立ては別スレッドなので、次の読みで書き換わる集合を渡さない
         Long2ObjectOpenHashMap<int[]> mappedSlices = new Long2ObjectOpenHashMap<>(rememberedSlices);
+        LongOpenHashSet generated = new LongOpenHashSet(generatedFloors.keySet());
+        long generatedSnapshot = generatedTotal;
 
         building = true;
         long myGeneration = generation.incrementAndGet();
         CompletableFuture.supplyAsync(() -> {
-                    terrain.markUnknown(mappedSlices::containsKey);
-                    terrain.markUncovered((x, y, z) -> covers(mappedSlices.get(PackedXZ.pack(x >> 4, z >> 4)), y));
+                    terrain.markUnknown(chunk -> mappedSlices.containsKey(chunk) || generated.contains(chunk));
+                    terrain.markUncovered((x, y, z) -> {
+                        long chunk = PackedXZ.pack(x >> 4, z >> 4);
+                        return generated.contains(chunk) || covers(mappedSlices.get(chunk), y);
+                    });
                     return VoxelCostToGo.build(terrain, goal, () -> generation.get() != myGeneration);
                 }, worker)
                 .whenComplete((guide, error) -> Minecraft.getInstance().execute(() -> {
@@ -339,7 +449,7 @@ final class NetherVoxelGuide {
                                 goal.toShortString(), box);
                         return;
                     }
-                    built = new Built(key, box, player, guide);
+                    built = new Built(key, box, player, guide, generatedSnapshot);
                     // 膨らみ＝始点の見積もり÷直線距離。<b>この層が効いているかはここだけで分かる</b>
                     // ——1倍付近なら幾何ヒューリスティックと同じことしか言っていない。
                     // 箱も出す: Yの範囲が歩ける高さより広いと、格子の大半が天井の上の空きになる
@@ -393,6 +503,13 @@ final class NetherVoxelGuide {
      * <p>走査範囲は目的地へ近づくほど縮むので、これだけで覚えている量は頭打ちになる。
      */
     private void forgetOutside(Key key, int minX, int minZ, int sizeX, int sizeZ) {
+        scanChunks = new int[] {minX >> 4, minZ >> 4, (minX + sizeX - 1) >> 4, (minZ + sizeZ - 1) >> 4};
+        LongIterator generated = generatedFloors.keySet().iterator();
+        while (generated.hasNext()) {
+            if (!keeps(generated.nextLong())) {
+                generated.remove();
+            }
+        }
         if (!key.equals(floorRangeKey)) {
             rememberedFloors.clear();
             rememberedSlices.clear();
@@ -457,5 +574,16 @@ final class NetherVoxelGuide {
         floorLowest = Integer.MAX_VALUE;
         floorHighest = Integer.MIN_VALUE;
         rememberedFloors.clear();
+        rememberedSlices.clear();
+        forgetGenerated();
+        generatedTotal = 0L;
+        rebuildRequested = false;
+        tooLarge = false;
+    }
+
+    private void forgetGenerated() {
+        generatedFloors.clear();
+        scanChunks = null;
+        generatedSinceBuild = 0;
     }
 }
