@@ -169,9 +169,11 @@ final class NavGraphGuide {
     /** @param floored 航法グラフの下端をプレイヤーと目的地の高さで切るか（{@link NavGraph#floorBelow}） */
     /**
      * @param rides トロッコの手の材料。辺には効かない（{@link #sameEdges}）が、変わったらガイドを組み直す
+     * @param learning 窓の外の推定の覚え方（{@link Far#learning}）。辺には効かないが、変わったら古い窓は使わない——
+     *                 ネザーの先読み生成を案内の途中で切り替えると、倍率と覚え方の違う窓のまま縁で終える探索が走る
      */
     private record Key(ResourceKey<Level> dimension, BlockPos goal, MovementOptions options, boolean canPlaceBlocks,
-                       int window, int minY, int maxY, boolean floored, WindowRides rides) {
+                       int window, int minY, int maxY, boolean floored, WindowRides rides, LearnedFar.Mode learning) {
 
         /** 辺が同じになるか。目的地の高さは辺に効かない（{@link NavGraph#retarget}）。 */
         boolean sameEdges(@Nullable Key other) {
@@ -195,9 +197,14 @@ final class NavGraphGuide {
      * @param name ログに出す名前
      * @param make 段取りの1本で呼ぶ
      * @param forwardOnly 組み直すたびに、窓の中心より推定の上で目的地から遠い縁を種から外す（{@link FarField#forwardOf}）
-     * @param learns 組んだ窓の値を覚えて、後の窓の外の推定の下限にする（{@link LearnedFar}）。推定が過小なネザーの3D粗層だけ
+     * @param learning 組んだ窓の値を覚えて、後の窓の外の推定を底上げする（{@link LearnedFar}）。推定が過小なネザーの3D粗層だけ。
+     *                 覚え方が変わったら覚えた値を捨て、外の推定も作り直す（{@code make}の倍率も覚え方と一緒に変わる）
      */
-    record Far(String name, Object source, Supplier<FarField> make, boolean forwardOnly, boolean learns) {
+    record Far(String name, Object source, Supplier<FarField> make, boolean forwardOnly, LearnedFar.Mode learning) {
+
+        boolean learns() {
+            return learning != LearnedFar.Mode.NONE;
+        }
     }
 
     /**
@@ -243,8 +250,8 @@ final class NavGraphGuide {
     private @Nullable Object farSource;
     private volatile boolean rebuildRequested;
     private FarField far = FarField.UNKNOWN;
-    /** 段取りの1本だけが触る。目的地とグラフの条件が同じ間だけ覚える。 */
-    private final LearnedFar learned = new LearnedFar();
+    /** 段取りの1本だけが触る。目的地とグラフの条件と覚え方が同じ間だけ覚える。 */
+    private LearnedFar learned = new LearnedFar(LearnedFar.Mode.ABSOLUTE);
 
     /**
      * 今の目的地のガイド。無ければ組み始めて{@code null}を返す。<b>メインスレッドから呼ぶこと。</b>
@@ -267,7 +274,7 @@ final class NavGraphGuide {
         // ネザーは通路が縦に積まれていて下の層を通る経路が普通にある。エンドはもともと島だけでノードが少ない
         boolean floored = !level.dimensionType().hasCeiling() && level.dimension() != Level.END;
         Key key = new Key(level.dimension(), goal, options, canPlaceBlocks(player, options), window, minY, maxY,
-                floored, rides);
+                floored, rides, far == null ? LearnedFar.Mode.NONE : far.learning());
         RoutingMode mode = XaeroNavConfig.INSTANCE.routingMode();
         Built current = built;
         boolean usable = current != null && current.key().equals(key);
@@ -447,7 +454,7 @@ final class NavGraphGuide {
                     if (refreshed != null) {
                         farScale.observe(refreshed.field(), at);
                         if (farMap != null && farMap.learns()) {
-                            learned.record(refreshed.field());
+                            learned.record(refreshed.field(), far);
                         }
                         if (generation.get() == myGeneration && LOGGER.isDebugEnabled()
                                 && logGate.changed(true, MonotonicTime.millis(), LOG_INTERVAL_MILLIS)) {
@@ -544,6 +551,12 @@ final class NavGraphGuide {
                     current.invalidateChunk(chunkX + dx, chunkZ + dz);
                 }
             }
+        }
+        if (farMap != null && farMap.learns() && farMap.learning() != learned.mode()) {
+            learned = new LearnedFar(farMap.learning());
+            far = FarField.UNKNOWN;
+            farSource = null;
+            farScale.reset();
         }
         Object source = farMap == null ? null : farMap.source();
         if (source != farSource || far == FarField.UNKNOWN) {

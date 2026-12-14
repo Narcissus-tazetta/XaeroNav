@@ -40,6 +40,7 @@ import net.prason.xaeronav.pathfinding.coarse.CoarseMap;
 import net.prason.xaeronav.pathfinding.coarse.CoarseRouter;
 import net.prason.xaeronav.pathfinding.flight.FlightRoute;
 import net.prason.xaeronav.pathfinding.navgraph.FarField;
+import net.prason.xaeronav.pathfinding.navgraph.LearnedFar;
 import net.prason.xaeronav.pathfinding.coarse.CoarseRides;
 import net.prason.xaeronav.pathfinding.navgraph.WindowRides;
 import net.prason.xaeronav.pathfinding.world.MinecartState;
@@ -2778,7 +2779,8 @@ public final class PathfindingState {
             // 窓の外が幾何下限だとネザーは3D粗層だけより悪い（実測1.257倍）。3D粗層が組み上がってから航法グラフを使う
             fallback = voxel;
             far = new NavGraphGuide.Far("3D coarse layer", voxel, () -> FarField.of(
-                    (x, y, z) -> NavGraphGuide.VOXEL_FAR_SCALE * voxel.estimate(x, y, z)), false, true);
+                    (x, y, z) -> NavGraphGuide.VOXEL_FAR_SCALE * voxel.estimate(x, y, z)), false,
+                    LearnedFar.Mode.ABSOLUTE);
         } else if (!navGraphEnabled) {
             return null;
         } else {
@@ -2791,18 +2793,19 @@ public final class PathfindingState {
                 // 推定の上で後ろになる縁は種にしない（NavGraphGuide.Far#forwardOnly）
                 double scale = map == null ? 1.0 : CoarseRouter.unknownMultiplier(map);
                 far = new NavGraphGuide.Far("straight line x" + String.format(Locale.ROOT, "%.1f", scale),
-                        map == null ? currentGoal : map, () -> FarField.straightLineTo(currentGoal, scale), true, false);
+                        map == null ? currentGoal : map, () -> FarField.straightLineTo(currentGoal, scale), true,
+                        LearnedFar.Mode.NONE);
             } else {
                 CoarseRides rides = longRouteRides();
                 // 地表を解いた推定はトロッコの線路を知らない。トロッコを持っていて覚えた線路がある回は層1のまま
                 CostToGo surface = rides.network().isEmpty() ? coarseRoutes.surfaceFarFor(currentGoal) : null;
                 if (surface != null) {
                     far = new NavGraphGuide.Far("surface grid", surface,
-                            () -> FarField.byGoal(FarField.of(surface), FarField.UNKNOWN), false, false);
+                            () -> FarField.byGoal(FarField.of(surface), FarField.UNKNOWN), false, LearnedFar.Mode.NONE);
                 } else {
                     far = map == null ? null
                             : new NavGraphGuide.Far("layer 1", layer1Source(map, rides),
-                                    () -> layer1Far(map, currentGoal, rides), false, false);
+                                    () -> layer1Far(map, currentGoal, rides), false, LearnedFar.Mode.NONE);
                 }
             }
         }
