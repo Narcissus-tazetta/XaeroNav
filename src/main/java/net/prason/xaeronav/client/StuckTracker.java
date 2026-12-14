@@ -107,7 +107,10 @@ final class StuckTracker {
         // 以後どんな探索も前進と認められず、未到達がSEARCH_STREAK回続くだけで「行けません」になる
         // ——改善しえない値を歯止めに使うと永久に外れない
         boolean improvable = bestApproachBlocks >= PROGRESS_BLOCKS;
-        boolean progressed = result.complete() || !improvable || approach <= bestApproachBlocks - PROGRESS_BLOCKS;
+        // 窓の縁まで解き切った探索（REACHED_EDGE）は詰まっていない。窓のガイドが目的地へ繋がると言っている回だけ縁で終えるので、
+        // 溶岩の海を横や後ろへ回り込む区間で目的地に近づかなくても前進に数える
+        boolean progressed = result.complete() || result.termination() == PathResult.Termination.REACHED_EDGE
+                || !improvable || approach <= bestApproachBlocks - PROGRESS_BLOCKS;
         bestApproachBlocks = Math.min(bestApproachBlocks, approach);
         if (progressed) {
             stalledSearches = 0;

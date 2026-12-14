@@ -270,7 +270,7 @@ final class Extend {
      */
     private static boolean extendableTail(PathResult result) {
         return switch (result.termination()) {
-            case REACHED_GOAL, NODE_BUDGET, TIME_LIMIT -> true;
+            case REACHED_GOAL, REACHED_EDGE, NODE_BUDGET, TIME_LIMIT -> true;
             case EXHAUSTED, CANCELLED -> false;
         };
     }
@@ -408,7 +408,8 @@ final class Extend {
 
         NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning();
         SearchBounds bounds = navGraphGuided
-                ? withinWindow(PathfindingState.navGraphBounds(level, from, target, playerAt, renderRadius,
+                ? withinWindow(goalGuide.netherWindow() ? PathfindingState.netherWindowBounds(level, playerAt, renderRadius)
+                        : PathfindingState.navGraphBounds(level, from, target, playerAt, renderRadius,
                         tuning.searchHorizontalMargin(), landing, goalGuide.costToGo()), guideWindow)
                 : SearchBounds.around(level, from, target, tuning.searchHorizontalMargin(),
                         PathfindingState.verticalSearchMargin(level, false), renderRadius);
@@ -432,7 +433,8 @@ final class Extend {
         CostToGo prepared = PathfindingState.preparedGuide(goalGuide, currentGoal, target);
         CompletableFuture<PathResult> extendFuture = executor.submit(
                 AvoidedCellSource.wrap(futureTerrain, recentFailures.avoided()), from, target, limits,
-                costToGoGuideEnabled, detail.goalRadius(), carried, prepared);
+                costToGoGuideEnabled, detail.goalRadius(), carried, prepared,
+                goalGuide == null ? null : goalGuide.edgeFor(target, currentGoal));
         Extension extension = new Extension(shown, currentGoal, from, target, playerAt, level, view, tuning,
                 renderRadius, navGraphGuided, goalGuide, prepared, newWaypointIndex, reachesGoal);
         generationGate.whenStillCurrent(extendFuture, myGeneration,
@@ -485,8 +487,8 @@ final class Extend {
             }
             PathfindingState.logSearchReach(from, target, result);
             List<PathStep> tail = result.steps();
-            if (result.complete()) {
-                // 継ぎ足しが狙った先まで届いた＝前へ出られている。詰みの目印はここで落とす。
+            if (result.complete() || result.termination() == PathResult.Termination.REACHED_EDGE) {
+                // 継ぎ足しが狙った先（か窓の縁）まで届いた＝前へ出られている。詰みの目印はここで落とす。
                 // 届かなかったことは逆に詰みの根拠にしない——継ぎ足しの失敗はたいていその先が
                 // まだ未ロードなだけで、表示中の経路はそのまま歩ける。「ここから目的地へ行けるか」
                 // に答えているのはプレイヤーから引き直す側（recalculate）だけ
@@ -497,7 +499,9 @@ final class Extend {
                 blockExtend(from, playerAt);
                 return;
             }
-            if (!result.complete()
+            // 窓の縁で終えた尻尾（REACHED_EDGE）は這っているのではなく、窓の中を解き切っている。始点が縁の近くなら短くて当然で、
+            // 捨てると縁まで繋がらないので、次の窓を早めに組む合図（heldAtGuideWindow）も出ない
+            if (!result.complete() && result.termination() != PathResult.Termination.REACHED_EDGE
                     && BlockDistance.horizontal(from, tail.get(tail.size() - 1).pos())
                             < PathfindingState.MIN_EXTEND_PROGRESS_BLOCKS) {
                 // 予算切れの末端からは伸ばしてよいが、ほとんど前へ出ていないならそれ以上は無駄。
