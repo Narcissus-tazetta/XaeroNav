@@ -216,6 +216,13 @@ final class NavGraphGuide {
      */
     static final double VOXEL_FAR_SCALE = 1.0;
 
+    /**
+     * 先読み生成中のネザーで3D粗層に掛ける倍率。差分を覚える（{@link LearnedFar.Mode#RESIDUAL}）ときだけ使う。
+     * 覚えた差が付くのは窓が通った所だけなので、まだ通っていない側の出口は素の推定のまま安く見える。1.1倍でその偏りを埋める。
+     * bench（4種48本、先読み50/秒・100/秒）で1.15倍は1本が1.1倍を超え、差分を覚えずに倍率だけ上げても出口は変わらなかった
+     */
+    static final double PREFETCH_VOXEL_FAR_SCALE = 1.1;
+
     private volatile @Nullable Built built;
     private volatile boolean building;
     // 高さの寄せ直しの後。経路は出たままなので、ガイドが無くても全力で組む理由が無い

@@ -2778,9 +2778,12 @@ public final class PathfindingState {
             }
             // 窓の外が幾何下限だとネザーは3D粗層だけより悪い（実測1.257倍）。3D粗層が組み上がってから航法グラフを使う
             fallback = voxel;
+            // 先読み生成中は差分で覚え、倍率を上げる（NavGraphGuide#PREFETCH_VOXEL_FAR_SCALE）。差分を覚えずに倍率だけ上げても、
+            // 値そのものを覚えたまま倍率を上げても、bench で1.1倍を超える経路が残った
+            double scale = prefetched ? NavGraphGuide.PREFETCH_VOXEL_FAR_SCALE : NavGraphGuide.VOXEL_FAR_SCALE;
             far = new NavGraphGuide.Far("3D coarse layer", voxel, () -> FarField.of(
-                    (x, y, z) -> NavGraphGuide.VOXEL_FAR_SCALE * voxel.estimate(x, y, z)), false,
-                    LearnedFar.Mode.ABSOLUTE);
+                    (x, y, z) -> scale * voxel.estimate(x, y, z)), false,
+                    prefetched ? LearnedFar.Mode.RESIDUAL : LearnedFar.Mode.ABSOLUTE);
         } else if (!navGraphEnabled) {
             return null;
         } else {
