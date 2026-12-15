@@ -60,6 +60,7 @@ class NavGraphFirstBuildBenchTest {
             FarField far = FarField.of((x, y, z) -> 1.0 * voxel.estimate(x, y, z));
             for (int round = 0; round < rounds; round++) {
                 NavGraph graph = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY());
+                graph.keepCrossEdges(Boolean.getBoolean("xaeronav.keepCrossEdges"));
                 if (AHEAD > 0) {
                     // 本番の初回の先出し（NavGraphGuide）: 目的地の側へ寄せた小さい窓を先に組んでガイドを出し、続けて窓全体を組む
                     int[] center = NavGraph.aheadCenter(player.getX(), player.getZ(), goal.getX(), goal.getZ(), WINDOW,
@@ -78,8 +79,52 @@ class NavGraphFirstBuildBenchTest {
                 System.out.printf(Locale.ROOT, "プレイヤー%s 回%d 構築%dms ガイド%dms セクション%d 辺%d ノード%d 値%016x%n",
                         player.toShortString(), round, built.buildMillis(), field.buildMillis(), built.sectionsBuilt(),
                         graph.edgeCount(), field.nodes(), digest(field, player, cells));
+                guideRepeats(graph, window, player, far, workers, cells);
             }
         }
+    }
+
+    /**
+     * 組み終えたグラフで窓を組み直す（歩いている間の組み直しと同じく、セクションは使い回してガイドだけ作り直す）のを
+     * {@code -Pxaeronav.guideRepeats=N}回測る。CPUはプロセス全体（並べたワーカーとGCを含む）。
+     */
+    private static void guideRepeats(NavGraph graph, WindowedCells window, BlockPos player, FarField far, int workers,
+                                     FakeCells cells) {
+        int repeats = Integer.getInteger("xaeronav.guideRepeats", 0);
+        if (repeats == 0) {
+            return;
+        }
+        com.sun.management.OperatingSystemMXBean os = (com.sun.management.OperatingSystemMXBean)
+                java.lang.management.ManagementFactory.getOperatingSystemMXBean();
+        long[] walls = new long[repeats];
+        long[] cpus = new long[repeats];
+        long[] phases = new long[WindowField.PHASES.length];
+        long last = 0;
+        for (int i = 0; i < repeats; i++) {
+            long cpu = os.getProcessCpuTime();
+            long wall = System.nanoTime();
+            NavGraph.Refreshed again = graph.refresh(() -> window, player.getX(), player.getZ(), WINDOW,
+                    LoadedArea.square(player.getX(), player.getZ(), WINDOW), far, ForkJoinPool.commonPool(), workers,
+                    () -> false);
+            walls[i] = (System.nanoTime() - wall) / 1_000_000;
+            cpus[i] = (os.getProcessCpuTime() - cpu) / 1_000_000;
+            for (int k = 0; k < phases.length; k++) {
+                phases[k] += again.field().phaseMillis()[k];
+            }
+            last = digest(again.field(), player, cells);
+        }
+        long[] sortedWalls = walls.clone();
+        long[] sortedCpus = cpus.clone();
+        java.util.Arrays.sort(sortedWalls);
+        java.util.Arrays.sort(sortedCpus);
+        StringBuilder split = new StringBuilder();
+        for (int k = 0; k < phases.length; k++) {
+            split.append(' ').append(WindowField.PHASES[k]).append(phases[k] / repeats);
+        }
+        System.out.printf(Locale.ROOT, "再ガイド プレイヤー%s %d回 壁の中央値%dms CPUの中央値%dms 平均の内訳ms%s グラフ%dMB 値%016x 壁%s CPU%s%n",
+                player.toShortString(), repeats, sortedWalls[repeats / 2], sortedCpus[repeats / 2], split,
+                graph.bytes() >> 20, last,
+                java.util.Arrays.toString(walls), java.util.Arrays.toString(cpus));
     }
 
     private static long digest(WindowField field, BlockPos player, FakeCells cells) {
