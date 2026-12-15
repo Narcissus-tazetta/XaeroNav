@@ -203,7 +203,7 @@ final class NavRenderTypes {
             *///?}
     static final RenderType LINES = RenderType.lines();
 
-    //? if >=1.20 {
+    //? if >=1.20 && !(neoforge && 1.20.2) {
     static final RenderType OCCLUDED_QUADS = RenderType.create(
             "xaeronav_occluded_quads", DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.QUADS, 1536, false, true,
             RenderType.CompositeState.builder()
@@ -214,7 +214,7 @@ final class NavRenderTypes {
                     .setWriteMaskState(RenderStateShard.COLOR_WRITE)
                     .createCompositeState(false));
     //?} else if >=1.17 {
-    /*// 1.20より前のFabric APIはRenderStateShardの定数を開放しておらず、protectedのままではここから読めない。
+    /*// NeoForge 1.20.2と1.20より前のFabric APIはRenderStateShardの定数を開放しておらず、protectedのままではここから読めない。
     // サブクラスの中からなら継承したprotected定数を読めるので、それだけの内部クラスを挟む
     private static final class Shards extends RenderStateShard {
         static final ShaderStateShard POSITION_COLOR = POSITION_COLOR_SHADER;
