@@ -86,6 +86,8 @@ jobs:
 
       # ノードの定義はsettings.gradle.ktsにしか無い状態を保つ
       - id: nodes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           CANON=$(grep '^canonical_test_node' stonecutter.properties.toml | cut -d'"' -f2)
           # 全ノードを構成すると、借りたGradleのキャッシュに無いノードのMinecraftを1つずつ作り直して20分を超える。
@@ -97,6 +99,7 @@ jobs:
             RUNTIME=$NODES
             # mc-runtime-testの配布がローダーごとに揃い次第、自動で起動確認へ戻す。
             status=$(curl -sS --retry 3 -o "$RUNNER_TEMP/mcrt.json" -w '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
               https://api.github.com/repos/headlesshq/mc-runtime-test-mod/releases/tags/26.4-latest)
             case "$status" in
               200) assets=$(jq -c '[.assets[].name]' "$RUNNER_TEMP/mcrt.json") ;;
