@@ -10,6 +10,9 @@ XaeroNav は 1 つのソースツリーから、対応するローダーとバ�
 
 | ノード | Minecraft | ローダー |
 |---|---|---|
+| `26.4-fabric` | 26.4 | Fabric Loader 0.20.0+ / Fabric API 0.169.4+ |
+| `26.4-forge` | 26.4 | Forge 67.0.5+ |
+| `26.3-neoforge` | 26.3 | NeoForge 26.3.0.119+ |
 | `26.3-fabric` | 26.3 | Fabric Loader 0.19.0+ / Fabric API 0.161.0+ |
 | `26.3-forge` | 26.3 | Forge 66.0.9+ |
 | `26.2-fabric` | 26.2 | Fabric Loader 0.19.0+ / Fabric API 0.161.0+ |
@@ -45,6 +48,7 @@ XaeroNav は 1 つのソースツリーから、対応するローダーとバ�
 | `1.20.4-neoforge` | 1.20.4 | NeoForge 20.4+ |
 | `1.20.4-fabric` | 1.20.4（1.20.3でも） | Fabric Loader 0.15.11+ / Fabric API 0.91.1+ |
 | `1.20.4-forge` | 1.20.4 | Forge 49.1.10+ |
+| `1.20.2-neoforge` | 1.20.2 | NeoForge 20.2.93+ |
 | `1.20.2-fabric` | 1.20.2 | Fabric Loader 0.15.11+ / Fabric API 0.91.6+ |
 | `1.20.2-forge` | 1.20.2 | Forge 48+ |
 | `1.20.1-fabric` | 1.20.1（1.20でも） | Fabric Loader 0.15.11+ / Fabric API |
@@ -58,7 +62,7 @@ XaeroNav は 1 つのソースツリーから、対応するローダーとバ�
 
 **1.20.1にNeoForgeノードは無い**（意図的）。その時点のNeoForgeはForgeとjarレベルで互換
 （NeoForge自身も1.20.1ではForgeの使用を推奨）で、Xaeroも"neoforge"向けの1.20.1ビルドを
-配っていない（1.20.4からしか無い）。1.20.1でNeoForgeを使うユーザーは`1.20.1-forge`のjarを使う。
+配っていない。1.20.1でNeoForgeを使うユーザーは`1.20.1-forge`のjarを使う。
 
 ノード名は `<MC バージョン>-<ローダー>`。切り分けには [Stonecutter](https://stonecutter.kikugie.dev/)
 を使っています（Architectury は入れていません）。
@@ -200,7 +204,7 @@ Fabric・Forge・NeoForgeの3ローダーを持つ。1.20.1とゲーム側のAPI
     （Renamerが渡す`tsrg`は黙って無視される）
 - NeoForge 20.4は21.xより古いAPIを使う。config登録は`ModLoadingContext`、設定画面は
   `ConfigScreenHandler.ConfigScreenFactory`、client tickは旧`TickEvent`、`ModConfigSpec#defineListAllowEmpty`は3引数
-- NeoForge 20.4のFMLはMOD定義を`META-INF/mods.toml`からしか読まない（`neoforge.mods.toml`は20.5から）。
+- NeoForge 20.2・20.4のFMLはMOD定義を`META-INF/mods.toml`からしか読まない（`neoforge.mods.toml`は20.5から）。
   jarには`mods.toml`の名前で入れる。名前を間違えるとMODごと読み込まれない（mixinの`[[mixins]]`は20.4でも効く）
 - `pack.mcmeta`のresource pack formatは22
 
@@ -265,6 +269,8 @@ Modrinth・CurseForgeへ付ける対応バージョンの両方を決める。
 
 ## 1.20.2・1.20.6・1.21.3
 
+- NeoForge 20.2はGradle Module Metadataが無いため、Architectury Loomでビルドする。
+  FML 1では、`META-INF/mods.toml`の依存指定に`mandatory=true/false`が必須。
 - **Xaeroの取得元。** 1.20.2・1.20.6のXaeroはXaeroのMavenに無くModrinthにしか無い。`deps.xaero_worldmap`などを
   `modrinth:<Modrinthの版名>`と書くとModrinthのMavenから取り、その頃のXaeroはxaerolibを使わないので`deps.xaerolib = "none"`にする。
   1.21.3のXaeroはXaeroのMavenにある（xaerolib 1.0.45）。
@@ -280,14 +286,15 @@ Modrinth・CurseForgeへ付ける対応バージョンの両方を決める。
   `lambda$addMainPass$1`の引数は1.21.4と同じ。
 - `pack.mcmeta`のresource pack formatは1.20.2が18、1.20.6が32、1.21.3が42。
 
-## 26.1・26.2・26.3
+## 26.1・26.2・26.3・26.4
 
-難読化されていない世代（Java 25）。ビルドの土台から変わる。NeoForge 26.3は安定版が出ていない（betaのみ）ので足していない。
+難読化されていない世代（Java 25）。ビルドの土台から変わる。NeoForge 26.4は安定版が出ていない（betaのみ）ので足していない。
 
 - Java 25で動く（`javaVersionFor`）。Mixinの`compatibilityLevel`はForgeが`JAVA_25`を知らないので21で頭打ちにする。
-  パック形式は公式クライアントの`version.json`の値（26.1.2はresource 84 / data 101、26.2は88 / 107、26.3は97 / 121）。
+  パック形式は公式クライアントの`version.json`の値（26.1.2はresource 84 / data 101、26.2は88 / 107、26.3は97 / 121、26.4は104 / 129）。
 - Fabricは`build.fabric-26.gradle.kts`（リマップしない`net.fabricmc.fabric-loom`）。マッピング・`mod*`依存・`remapJar`が無い。
-  キー登録は`KeyMappingHelper`、世界の描画は`LevelRenderEvents.END_MAIN`（`poseStack()`）。
+  キー登録は`KeyMappingHelper`、世界の描画は26.3まで`LevelRenderEvents.END_MAIN`（`poseStack()`）、
+  26.4はメインパスが閉じた直後の`AFTER_RENDER_PASS`。
 - ForgeはForgeGradle 7.0.40以降が要る（それ以前はATツールが26.xのクライアントjarで落ちる）。ATは26.xでは当てない
   （開放していたRenderStateShard・RenderTypeの構造が無い）。XaeroのMaven上のjarは`META-INF/jarjar/metadata.json`だけを持ち
   入れ子のxaerolibが無いので、開発実行へ載せるものは`stripXaeroJarJar`でmetadataを外す。
@@ -303,6 +310,9 @@ Modrinth・CurseForgeへ付ける対応バージョンの両方を決める。
   `PreparedRenderType#drawFromBuffer`はレンダーパスを受け取るので、`NavBuffers`が自分で開く。
   洞窟が置換タグではなく`#uncarvable`（bedrockだけ）を使うようになったので、`DiggableBlocks`の自然地形は
   石・土・草・泥・苔・砂・テラコッタ・ナイリウムのタグと明示したブロックで近似している。
+- NeoForge 26.3のASM 9.11は`GuiMap`全体のフレーム再計算が演算上限を超える。地図の描画・キー入力・右クリックは
+  `neoforge-26.3/`のClassProcessorが既存のフレームを保って呼び出しを差し込む。配布jarにはLIBRARYとして同梱する。
+- 26.4の描画は`RenderPassLayouts.COLOR_DEPTH`を使う。遮蔽された経路は深度を書かない非OITのパイプラインで描く。
 - 手元の確認: `-Pxaeronav.quickPlay=<ワールド名>`でタイトル画面を飛ばして既存のワールドへ入れる
   （`options.txt`が無いと最初のアクセシビリティ画面で止まる）。
 

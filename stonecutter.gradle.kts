@@ -31,10 +31,18 @@ stonecutter.parameters {
         string(eval(current.version, ">=1.21.11")) {
             replace("ResourceLocation", "Identifier")
         }
-        // 26.1でGuiGraphicsはGuiGraphicsExtractorへ改名された。"getGuiGraphics"（NeoForgeのイベントのメソッド名）は
-        // 変わらないので、型の名前を書く2か所の形だけを置き換える
+        string(eval(current.version, ">=26.4")) {
+            replace("Mth.clamp(", "Math.clamp(")
+        }
+        // 26.4では水源と流水が同一のFluidになり、WATERとLAVAのタグは非推奨。
+        string(eval(current.version, ">=26.4")) {
+            replace("net.minecraft.tags.FluidTags;", "net.minecraft.world.level.material.Fluids;")
+        }
+        string(eval(current.version, ">=26.4")) {
+            replace("FluidTags.", "Fluids.")
+        }
         // 26.3でGPU抽象がcom.mojang.renderpearlへ移り、GLFWの代わりにSDLが入った（キー定数はInputConstantsにある）
-        string(eval(current.version, ">=26.3")) {
+        string(eval(current.version, "26.3")) {
             replace("com.mojang.blaze3d.pipeline.RenderPipeline;", "com.mojang.renderpearl.api.pipeline.RenderPipeline;")
         }
         string(eval(current.version, ">=26.3")) {
@@ -62,6 +70,8 @@ stonecutter.parameters {
         string(eval(current.version, ">=26.2")) {
             replace("mc.renderBuffers().bufferSource()", "NavBuffers.begin()")
         }
+        // 26.1でGuiGraphicsはGuiGraphicsExtractorへ改名された。"getGuiGraphics"（NeoForgeのイベントのメソッド名）は
+        // 変わらないので、型の名前を書く2か所の形だけを置き換える
         string(eval(current.version, ">=26.1")) {
             replace("gui.GuiGraphics;", "gui.GuiGraphicsExtractor;")
         }
@@ -256,7 +266,12 @@ tasks.register("verifyDistribution") {
                         }
                     }
                     "neoforge" -> {
-                        // NeoForge 20.4のFMLはMETA-INF/mods.tomlしか読まない。名前を間違えるとMODごと読み込まれない
+                        if (name == "${modProperty("mod_id")}-${archiveVersionFor("neoforge", "26.3")}.jar") {
+                            check("META-INF/jarjar/xaeronav-guimap.jar" in entryNames && !mixinConfig.contains("GuiMap")) {
+                                "$name: GuiMapは専用のClassProcessorだけで変換する必要があります"
+                            }
+                        }
+                        // NeoForge 20.2・20.4のFMLはMETA-INF/mods.tomlしか読まない。名前を間違えるとMODごと読み込まれない
                         val metadata = if (isBefore1205.getValue(name)) "META-INF/mods.toml" else "META-INF/neoforge.mods.toml"
                         check(jar.getEntry(metadata) != null) { "$name: ${metadata.substringAfterLast('/')}がありません" }
                         val metadataText = jar.getInputStream(jar.getEntry(metadata)).use { String(it.readBytes()) }
@@ -281,7 +296,7 @@ tasks.register("verifyDistribution") {
 // removeUnusedImportsに消される。ローダー固有のimportは必ずその分岐のゲート内側に書くこと。
 spotless {
     java {
-        target("src/*/java/**/*.java")
+        target("src/*/java/**/*.java", "neoforge-26.3/**/*.java")
         removeUnusedImports()
         trimTrailingWhitespace()
         endWithNewline()

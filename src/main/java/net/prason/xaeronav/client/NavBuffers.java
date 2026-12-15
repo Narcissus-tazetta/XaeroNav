@@ -47,7 +47,11 @@ final class NavBuffers {
             /^// 描画先のレンダーパスを自分で開く必要がある（26.2までのPreparedRenderTypeは自分で開いていた）
             RenderTarget target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
             try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-                    () -> "XaeroNav path", target.getColorTextureView(), Optional.empty(),
+                    () -> "XaeroNav path",
+                    //? if >=26.4 {
+                    /^¹net.minecraft.client.renderer.RenderPassLayouts.COLOR_DEPTH,
+                    ¹^///?}
+                    target.getColorTextureView(), Optional.empty(),
                     target.getDepthTextureView(), OptionalDouble.empty())) {
                 RenderSystem.bindDefaultUniforms(pass);
                 type.prepare().drawFromBuffer(info, pass);

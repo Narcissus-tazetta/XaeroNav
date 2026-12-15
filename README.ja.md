@@ -49,7 +49,8 @@
 <details>
 <summary>対応 Minecraft・ローダー</summary>
 
-- Minecraft 26.3 / Forge 66.0.9 以降、または Fabric（Fabric Loader 0.19.0 以降 + Fabric API 0.161.0 以降）
+- Minecraft 26.4 / Forge 67.0.5 以降、または Fabric（Fabric Loader 0.20.0 以降 + Fabric API 0.169.4 以降）
+- Minecraft 26.3 / NeoForge 26.3.0.119 以降、Forge 66.0.9 以降、または Fabric（Fabric Loader 0.19.0 以降 + Fabric API 0.161.0 以降）
 - Minecraft 26.2 / NeoForge 26.2.0.88 以降、Forge 65.1.3 以降、または Fabric（Fabric Loader 0.19.0 以降 +
   Fabric API 0.161.0 以降）
 - Minecraft 26.1.2 / NeoForge 26.1.2.112 以降、Forge 64.1.3 以降、または Fabric（Fabric Loader 0.19.0 以降 +
@@ -73,7 +74,7 @@
   Fabric API 0.100.8 以降）。Fabric版の jar は Minecraft 1.20.5 でも動く（Fabric API 0.97.8 以降）
 - Minecraft 1.20.4 / NeoForge 20.4 以降、Forge 49.1.10 以降、または Fabric（Fabric Loader 0.15.11 以降 +
   Fabric API 0.97.3 以降）。Fabric版の jar は Minecraft 1.20.3 でも動く（Fabric API 0.91.1 以降）
-- Minecraft 1.20.2 / Forge 48 以降、または Fabric（Fabric Loader 0.15.11 以降 + Fabric API 0.91.6 以降）
+- Minecraft 1.20.2 / NeoForge 20.2.93 以降、Forge 48 以降、または Fabric（Fabric Loader 0.15.11 以降 + Fabric API 0.91.6 以降）
 - Minecraft 1.20.1 / Forge 47.4.23 以降、または Fabric（Fabric Loader 0.15.11 以降 + Fabric API）。
   この jar は Minecraft 1.20（Forge 46 以降、Fabric API 0.83.0 以降）でも動きます
 - Minecraft 1.19.2 / Forge 43 以降、または Fabric（Fabric Loader 0.15.11 以降 + Fabric API 0.77.0 以降）
@@ -87,7 +88,8 @@
 <summary>対応 Xaero バージョン</summary>
 
 1.21.1・1.21.4・1.21.5・1.20.4 なら World Map 1.44.2 以降・Minimap 26.4.2 以降、26.1.2・1.21.11・1.21.10・1.21.8・1.20.1・1.19.2・1.18.2・1.16.5 なら World Map 1.46.0 以降・
-Minimap 26.5.0 以降、26.2 なら World Map 1.46.1 以降・Minimap 26.5.1 以降、26.3 なら World Map 1.46.4 以降・Minimap 26.5.3 以降。
+Minimap 26.5.0 以降、26.2 なら World Map 1.46.1 以降・Minimap 26.5.1 以降、26.3 なら World Map 1.46.4 以降・Minimap 26.5.3 以降、
+26.4 なら World Map 1.47.6 以降・Minimap 26.6.5 以降。
 1.21.3 なら World Map 1.40.6 以降・Minimap 25.3.5 以降。
 Xaero の更新が止まっている版では最後の版を使う（1.20.2・1.20.5・1.20.6 は World Map 1.39.12・Minimap 25.2.10
 （Forge 版の Minimap は 25.2.12）、1.21.6 は World Map 1.39.10・Minimap 25.2.7、1.21.7 は World Map 1.39.12・
@@ -156,7 +158,7 @@ Xaero を入れていない場合に使えなくなるのは、地図への描�
 
 長距離案内は Xaero の地図データを使うので、Diorama だけの環境では読み込み済みチャンクの範囲で
 案内し、進むにつれて先へ伸びていきます。Diorama が配布されている Minecraft・ローダーの組み合わせで
-使えます（Fabric 1.20.1・1.21〜1.21.11・26.1〜26.3、NeoForge 1.21.1〜26.2、Forge 1.20.1）。
+使えます（Fabric 1.20.1・1.21〜1.21.11・26.1〜26.3、NeoForge 1.21.1〜26.3、Forge 1.20.1）。
 
 ## 目的地の指定
 

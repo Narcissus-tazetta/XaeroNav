@@ -1,7 +1,7 @@
 plugins {
     id("xaeronav.common")
     // 26.1以降は難読化されていないので、リマップをしないLoom（旧来のfabric-loomはマッピングを要る）
-    id("net.fabricmc.fabric-loom") version "1.18.2"
+    id("net.fabricmc.fabric-loom") version "1.19.7"
 }
 
 stonecutter.properties.tags(stonecutter.current.version, "fabric")

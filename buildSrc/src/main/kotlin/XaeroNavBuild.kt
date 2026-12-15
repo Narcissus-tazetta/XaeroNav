@@ -78,6 +78,7 @@ fun packFormatFor(minecraftVersion: String): Int = when (minecraftVersion) {
     "26.1.2" -> 84
     "26.2" -> 88
     "26.3" -> 97
+    "26.4" -> 104
     else -> error("pack_formatが未登録のMinecraft $minecraftVersion。クライアントjarのversion.jsonから足すこと")
 }
 
@@ -125,7 +126,7 @@ fun dioramaModrinthVersion(loader: String, minecraftVersion: String): String? {
             else -> null
         }
         "neoforge" -> minecraftVersion.takeIf {
-            it in setOf("1.21.1", "1.21.3", "1.21.4", "1.21.5", "1.21.8", "1.21.10", "1.21.11", "26.1.2", "26.2")
+            it in setOf("1.21.1", "1.21.3", "1.21.4", "1.21.5", "1.21.8", "1.21.10", "1.21.11", "26.1.2", "26.2", "26.3")
         }?.let { "neoforge-$it" }
         "forge" -> minecraftVersion.takeIf { it == "1.20.1" }?.let { "forge-$it" }
         else -> null
@@ -289,6 +290,7 @@ fun dataPackFormatFor(minecraftVersion: String): Int = when (minecraftVersion) {
     "26.1.2" -> 101
     "26.2" -> 107
     "26.3" -> 121
+    "26.4" -> 129
     else -> error("データパックの形式が未登録のMinecraft $minecraftVersion。クライアントjarのversion.jsonから足すこと")
 }
 

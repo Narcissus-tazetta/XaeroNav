@@ -14,14 +14,15 @@ Xaero連携Mixinは`required=false`とし、外部modの変更で注入に失敗
 
 ## Invariants
 
-- Fabric jarには`fabric.mod.json`、NeoForge jarには`neoforge.mods.toml`（NeoForge 20.4は`mods.toml`）、
+- Fabric jarには`fabric.mod.json`、NeoForge jarには`neoforge.mods.toml`（NeoForge 20.2・20.4は`mods.toml`）、
   Forge jarには`mods.toml`だけをローダーmetadataとして含める。
 - Forgeは版にかかわらず、配布jarのmanifestに`MixinConfigs`を含める。`mods.toml`の`[[mixins]]`
   だけを根拠にしてはいけない。
 - SRG名前空間で動くForge（1.20.4以前）のjarにはrefmapを含める。公式mappingで動くForge 1.21.1へ同じ前提を
   持ち込まない。
 - Forgeへ同梱するMixinExtrasを含む統合jarを配布し、slim jarを配布対象にしない。
-- Xaeroの最低対応版は、各Mixinの実際の注入先を確認した版に合わせる。推測で下限を広げない。
+- NeoForge 26.3の`GuiMap`には同梱のClassProcessorだけで注入する。Mixinを併用するとASMのフレーム再計算が上限を超える。
+- Xaeroの最低対応版は、実際の注入先を確認した版に合わせる。推測で下限を広げない。
 - Releaseはノードごとのjobで`verifyDistribution`を走らせ、jarの名前、version、metadata、manifest、refmapを公開前に検査する。jar数は全jobの成果物を集めたGitHub Release作成時に検査する。
 - CIは全ノードをmatrixでビルドし、client runtimeとForge dedicated-server smokeで実行時の契約を検査する。
 - 外部GitHub Actionはcommit SHAへ固定し、build jobにはリポジトリ書き込み権限を与えない。
@@ -29,7 +30,7 @@ Xaero連携Mixinは`required=false`とし、外部modの変更で注入に失敗
 ## Client-only contract
 
 XaeroNavはクライアント専用であり、サーバーへインストールする必要はありません。Fabricはmetadata、
-NeoForgeはentrypointのdist指定でクライアントに限定します。Forgeの`@Mod`には同等のdist引数がないため、
+NeoForge 21以降はentrypointのdist指定でクライアントに限定します。NeoForge 20.2・20.4とForgeは、
 外側のentrypointが専用サーバーで読み込まれてもクライアントクラスを早期ロードしない構造を保ちます。
 
 専用サーバーへ誤ってjarを置いた場合のForgeの起動互換性は、配布jarを使うCI smoke testで守ります。
@@ -49,6 +50,7 @@ NeoForgeはentrypointのdist指定でクライアントに限定します。Forg
 - `stonecutter.gradle.kts`
 - `src/main/java/net/prason/xaeronav/platform/`
 - `src/main/java/net/prason/xaeronav/mixin/xaero/`
+- `neoforge-26.3/`
 - `src/main/resources/META-INF/`
 - `.github/workflows/ci.yml`
 - `.github/workflows/release.yml`
