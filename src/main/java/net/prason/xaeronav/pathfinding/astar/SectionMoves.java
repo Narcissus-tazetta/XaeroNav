@@ -33,6 +33,25 @@ public final class SectionMoves {
         void edge(long from, long to, float cost);
     }
 
+    /**
+     * セクションをまたいで使い回す、読んだセルと列の走査。同じ列のセクションは殻の周りの同じセルと列を読み直すので、
+     * 列が変わるまで分け合う。中身は地形だけで決まるので、どのセクションで読んでも値は同じ。
+     * 1つのスレッドが占有し、地形が変わったら作り直すこと。
+     */
+    public static final class Reads {
+        final MemoCells memo;
+        final ColumnScans scans;
+
+        private Reads(CellSource cells) {
+            this.memo = new MemoCells(cells);
+            this.scans = new ColumnScans(memo);
+        }
+    }
+
+    public static Reads reads(CellSource cells) {
+        return new Reads(cells);
+    }
+
     private SectionMoves() {
     }
 
@@ -43,6 +62,12 @@ public final class SectionMoves {
      */
     public static boolean build(CellSource cells, int sectionX, int sectionY, int sectionZ, Mask mask, int goalX,
                                 int goalZ, Sink sink, BooleanSupplier cancelled) {
+        return build(reads(cells), sectionX, sectionY, sectionZ, mask, goalX, goalZ, sink, cancelled);
+    }
+
+    public static boolean build(Reads reads, int sectionX, int sectionY, int sectionZ, Mask mask, int goalX,
+                                int goalZ, Sink sink, BooleanSupplier cancelled) {
+        CellSource cells = reads.memo;
         LongArrayList seeds = new LongArrayList();
         int minX = sectionX * SIZE;
         int minY = sectionY * SIZE;
@@ -60,7 +85,7 @@ public final class SectionMoves {
             return true;
         }
         // 重み0の素のDijkstraとして回す。上限は置かない——展開はセクションの殻に閉じている
-        AStarPathfinder closure = new AStarPathfinder(cells, new SearchLimits(Integer.MAX_VALUE, Long.MAX_VALUE / 4, 0.0));
+        AStarPathfinder closure = new AStarPathfinder(reads, new SearchLimits(Integer.MAX_VALUE, Long.MAX_VALUE / 4, 0.0));
         closure.expandFilter((x, y, z) -> Math.floorDiv(x, SIZE) == sectionX && Math.floorDiv(y, SIZE) == sectionY
                 && Math.floorDiv(z, SIZE) == sectionZ && mask.contains(x, y, z));
         closure.edgeSink((fx, fy, fz, fromBoating, tx, ty, tz, toBoating, edgeCost, kind) -> {

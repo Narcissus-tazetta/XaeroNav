@@ -471,6 +471,18 @@ public final class AStarPathfinder {
      */
     public AStarPathfinder(CellSource view, SearchLimits limits, CostToGo costToGo, Tolerances tolerances,
                             double placementCostScale) {
+        this(view, new MemoCells(view), null, limits, costToGo, tolerances, placementCostScale);
+    }
+
+    /**
+     * 読んだセルと列の走査を、別の探索と分け合う（{@link SectionMoves.Reads}）。地形が同じ間だけ使うこと。
+     */
+    AStarPathfinder(SectionMoves.Reads reads, SearchLimits limits) {
+        this(reads.memo, reads.memo, reads.scans, limits, null, Tolerances.of(reads.memo), 1.0);
+    }
+
+    private AStarPathfinder(CellSource view, MemoCells memo, @Nullable ColumnScans scans, SearchLimits limits,
+                            CostToGo costToGo, Tolerances tolerances, double placementCostScale) {
         RunCaps caps = tolerances.caps();
         this.placementCostTicks = ActionCosts.PLACE_BLOCK_AIM_TICKS * placementCostScale;
         this.maxBridgeRun = caps.maxBridgeRunBlocks();
@@ -483,7 +495,7 @@ public final class AStarPathfinder {
         this.maxFallDamagePoints = tolerances.maxFallDamagePoints();
         // 生成器は同じセルを何度も読み直す（1ノードあたり197〜413回の読みに対し、触れる列は
         // 探索全体で2万本ほど）。ここで包んでおくと、2回目以降がハッシュ表を引かずに済む
-        this.view = new MemoCells(view);
+        this.view = memo;
         // 落下ダメージの許容量を緩めたら下降の下限も一緒に緩める。許せる落差が伸びるほど
         // 1ブロックあたりの実コストは終端速度へ近づいて安くなるので、元の下限のままでは
         // ヒューリスティックが実コストを上回りうる（＝非許容）
@@ -500,7 +512,7 @@ public final class AStarPathfinder {
         this.timeLimitMillis = limits.timeLimitMillis();
         this.heuristicWeight = limits.heuristicWeight();
         this.costToGo = costToGo;
-        this.scans = new ColumnScans(this.view);
+        this.scans = scans != null ? scans : new ColumnScans(this.view);
         // トロッコは疾走より速い。疾走のままの下限は乗れば早く着く所で実際より高くなり、ガイドが乗車を数えていても
         // 大きい方を取る所で打ち消され、探索は線路のセルを1度も展開せずに歩きで閉じる（実機で確認）
         this.horizontalPerBlock = view.minecart().ridesPossible() ? ActionCosts.CART_MIN_TICKS_PER_BLOCK

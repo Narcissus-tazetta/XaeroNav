@@ -10,7 +10,6 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.SectionMoves;
-import net.prason.xaeronav.pathfinding.world.CellSource;
 
 /**
  * 1セクションから出る辺。出発点（ノード）はセクション内の位置のビットで持ち、番号は位置の昇順。
@@ -127,11 +126,11 @@ final class SectionEdges {
     }
 
     /** @return 打ち切られたら{@code null} */
-    static @Nullable SectionEdges build(CellSource cells, SectionShell shell, MoveTable moves, int sectionX,
+    static @Nullable SectionEdges build(SectionMoves.Reads reads, SectionShell shell, MoveTable moves, int sectionX,
                                         int sectionY, int sectionZ, int goalX, int goalZ, BooleanSupplier cancelled) {
         Scratch w = SCRATCH.get();
         w.size = 0;
-        boolean finished = SectionMoves.build(cells, sectionX, sectionY, sectionZ, shell, goalX, goalZ,
+        boolean finished = SectionMoves.build(reads, sectionX, sectionY, sectionZ, shell, goalX, goalZ,
                 (fromPos, toPos, edgeCost) -> {
                     int fx = BlockPos.getX(fromPos);
                     int fy = BlockPos.getY(fromPos);

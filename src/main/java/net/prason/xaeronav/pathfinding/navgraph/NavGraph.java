@@ -149,6 +149,7 @@ public final class NavGraph {
     public boolean build(CellSource cells, long[] keys, int from, int to, LoadedArea loaded,
                          BooleanSupplier cancelled) {
         SectionShell shell = null;
+        SectionMoves.Reads reads = null;
         int shellX = Integer.MIN_VALUE;
         int shellZ = Integer.MIN_VALUE;
         for (int i = from; i < to; i++) {
@@ -162,10 +163,12 @@ public final class NavGraph {
             // 殻は列（sx, sz）ごとに同じ。鍵は列ごとに並んでいることが多いので直前のものを使い回す
             if (shell == null || sx != shellX || sz != shellZ) {
                 shell = SectionShell.of(naturals, cells, sx, sz, goal.getX(), goal.getZ());
+                // 同じ列のセクションは殻の周りの同じセルと列を読み直す。列ごとに作り直すので、覚える量は列1本ぶん
+                reads = SectionMoves.reads(cells);
                 shellX = sx;
                 shellZ = sz;
             }
-            SectionEdges edges = SectionEdges.build(cells, shell, moves, sx, sy, sz, goal.getX(), goal.getZ(), cancelled);
+            SectionEdges edges = SectionEdges.build(reads, shell, moves, sx, sy, sz, goal.getX(), goal.getZ(), cancelled);
             if (edges == null) {
                 return false;
             }
