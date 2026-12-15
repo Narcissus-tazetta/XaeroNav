@@ -146,6 +146,13 @@ public final class AStarPathfinder {
         this.expandFilter = filter;
     }
 
+    private @Nullable WindowEdge windowEdge;
+
+    /** 窓の縁の帯の床に着いたら{@link PathResult.Termination#REACHED_EDGE}で終える。本当のゴールの判定が先。 */
+    public void windowEdge(@Nullable WindowEdge edge) {
+        this.windowEdge = edge;
+    }
+
     /**
      * {@code seeds}（{@link BlockPos#asLong}）を全部始点にして、開いたノードが尽きるまで展開する。
      * 辺は{@link #edgeSink}、展開の範囲は{@link #expandFilter}で受け取る・絞ること。
@@ -690,6 +697,9 @@ public final class AStarPathfinder {
 
         long deadline = MonotonicTime.millis() + timeLimitMillis;
         int expanded = 0;
+        // 始点が既に帯かその外（古い窓・先に出す小さい窓）なら使わない
+        WindowEdge edge = windowEdge != null && !surfaceGoal && !windowEdge.pastEdge(startNode.x, startNode.z)
+                ? windowEdge : null;
 
         // openが尽きるまで回り切ったなら、探索範囲の中に到達手段が無かったということ。
         // 予算切れと区別しないと、意味の無い再挑戦を延々と仕掛けることになる
@@ -715,6 +725,11 @@ public final class AStarPathfinder {
             expanded++;
             if (reachedGoal(current)) {
                 return buildResult(startNode, current, PathResult.Termination.REACHED_GOAL, expanded);
+            }
+            // ガイドの穴（窓の値が無い点）は縁の外の推定しか持たないので、そこで終えても窓の中を解き切ったことにならない
+            if (edge != null && !current.guideHole && !current.mounted
+                    && edge.inBand(current.x, current.z) && onNaturalFloor(current)) {
+                return buildResult(startNode, current, PathResult.Termination.REACHED_EDGE, expanded);
             }
             if (expandFilter == null || expandFilter.expandable(current.x, current.y, current.z)) {
                 expand(current);
@@ -1146,6 +1161,20 @@ public final class AStarPathfinder {
      */
     long pathCell(PathNode from, int x, int y, int z) {
         return edits.cell(from, x, y, z);
+    }
+
+    /**
+     * 掘ってもいない・自分で置いてもいない、元からある立てる床の上か。自分で置いた足場の上で終えると
+     * {@link #trimUnfinishedPlacements}がその末尾を落とし、掘った床（経路の上では空気）は立てる床ではない。
+     */
+    private boolean onNaturalFloor(PathNode node) {
+        long natural = view.cell(node.x, node.y - 1, node.z);
+        if (!CellData.standable(natural) || CellData.lava(natural)) {
+            return false;
+        }
+        // 帯の中で元の床が立てる節点だけ。終えなければ展開がもう一度用意する
+        edits.prepare(node);
+        return CellData.standable(pathCell(node, node.x, node.y - 1, node.z));
     }
 
     /** 経路が列({@code x},{@code z})のどこかを掘ったか置いたか。 */

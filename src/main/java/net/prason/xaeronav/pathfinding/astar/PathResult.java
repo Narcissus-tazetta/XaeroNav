@@ -33,6 +33,11 @@ public record PathResult(List<PathStep> steps, Termination termination, int expa
     public enum Termination {
         /** ゴールに到達した。 */
         REACHED_GOAL,
+        /**
+         * ゴールには届いていないが、窓の縁の帯（{@link WindowEdge}）の床まで解き切った。続きは次の窓で継ぎ足す。
+         * 部分経路なので{@link #complete()}は偽（到着・確定距離の免除・完走扱いの保護に回さない）。
+         */
+        REACHED_EDGE,
         /** 展開ノード数の上限に当たった。 */
         NODE_BUDGET,
         /** 時間上限に当たった。 */

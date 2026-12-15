@@ -421,7 +421,8 @@ public class RandomSweepBenchTest {
         BlockPos[] voxelAt = {null};
         BlockPos[] last = {null};
         CostToGo[] cached = {null};
-        LearnedFar learned = LEARN && dim == Dim.NETHER ? new LearnedFar() : null;
+        LearnedFar learned = LEARN && dim == Dim.NETHER ? new LearnedFar(LearnedFar.Mode.ABSOLUTE) : null;
+        FarField[] learnBase = {FarField.UNKNOWN};
         it.unimi.dsi.fastutil.longs.LongOpenHashSet known = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
         boolean walkedMap = MAP_REACH > 0 && dim == Dim.NETHER && WALKED_LAYERS;
         if (walkedMap && MAP_ALL) {
@@ -477,6 +478,7 @@ public class RandomSweepBenchTest {
                     }
                     return FAR_SCALE * current.estimate(x, y, z);
                 }) : FarField.of((x, y, z) -> FAR_SCALE * current.estimate(x, y, z));
+                learnBase[0] = far;
                 if (learned != null && perfect == null) {
                     far = learned.over(far);
                 }
@@ -533,7 +535,7 @@ public class RandomSweepBenchTest {
             }
             if (learned != null) {
                 long recordBegan = System.nanoTime();
-                learned.record(field);
+                learned.record(field, learnBase[0]);
                 BUILD_STATS[4] += (System.nanoTime() - recordBegan) / 1_000_000;
                 BUILD_STATS[5] = learned.size();
             }

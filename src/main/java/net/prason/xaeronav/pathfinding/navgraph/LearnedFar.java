@@ -15,10 +15,27 @@ import net.minecraft.core.BlockPos;
  * <p>窓の全ノードを、水平{@link #STEP}おきの格子の上で覚える。粗い格子（4×4×8）の最小で覚えると壁の向こうの抜け道の安い値に
  * 埋もれ、道筋の点だけを覚えるとくぼみを1点ずつしか埋められずにうろつく。
  *
+ * <p>覚え方は2通り（{@link Mode}）。値そのものを覚える（{@link Mode#ABSOLUTE}）と、早い窓の過大な値まで持ち越す: 先読み生成中の
+ * ネザーでは、目的地の周りがまだ生成されていない窓の値（生成されていない所は回り込む値になる）が、生成された後も下限に残って
+ * 遠回りの出口を選ばせる。差分を覚える（{@link Mode#RESIDUAL}）と、推定の側が後で下がればその分だけ下がる。
+ *
  * <p><b>組んだ窓が使う値は後から変えない。</b>窓の値と縁の推定が食い違うと{@link WindowField#descend}が下りきれない。
  * 覚えるたびに表を作り直し、{@link #over}は呼んだ時点の表を掴む。{@link #record}・{@link #clear}は1本のスレッドから呼ぶこと。
  */
 public final class LearnedFar {
+
+    /** 何を覚えるか。インスタンスごとに固定する（覚えた値の意味が変わるので、切り替えるときは作り直す）。 */
+    public enum Mode {
+        /** 覚えない。 */
+        NONE,
+        /** 窓の値そのもの。引くときは推定との大きい方。 */
+        ABSOLUTE,
+        /**
+         * 窓の値と、覚えた時点の推定の差。引くときは今の推定に、差の正の部分を足す。推定が過小だった分だけを持ち越す。
+         * 差が負の点も覚える——引くときに周りの小さい方を取るので、窓の値が推定を下回った所の隣で上乗せしないため。
+         */
+        RESIDUAL
+    }
 
     /** 覚える格子の水平の間隔。引くときは周りの4本の列を見る。 */
     static final int STEP = 4;
@@ -28,14 +45,28 @@ public final class LearnedFar {
 
     private volatile Long2FloatOpenHashMap values = new Long2FloatOpenHashMap();
 
+    private final Mode mode;
+
+    public LearnedFar(Mode mode) {
+        this.mode = mode;
+    }
+
+    public Mode mode() {
+        return mode;
+    }
+
     /**
      * 窓の中心から窓の半径のこの倍より遠い点は忘れる。行き来は窓2つぶんの幅に収まり、全部覚えると長距離で260万点・
      * 1回の記録に約100msかかっていた。
      */
     private static final int RETAIN_WINDOWS = 2;
 
-    /** 窓の値を覚える。同じ点を前にも覚えていたら大きい方を残す。 */
-    public void record(WindowField field) {
+    /**
+     * 窓の値を覚える。同じ点を前にも覚えていたら大きい方を残す。
+     *
+     * @param base 窓の外の推定（覚えた値を重ねる前のもの）。{@link Mode#RESIDUAL}で差を取る相手。推定の無い点は覚えない
+     */
+    public void record(WindowField field, FarField base) {
         int reach = field.radius() * RETAIN_WINDOWS;
         Long2FloatOpenHashMap current = values;
         // 大きさを決めずに作ると、別の表を順になめて詰め直すときに値が偏り、1回の記録に数秒かかる（実測377秒/90回）
@@ -47,11 +78,20 @@ public final class LearnedFar {
                 next.put(key, entry.getFloatValue());
             }
         }
+        boolean residual = mode == Mode.RESIDUAL;
         field.forEachLatticeValue(STEP, (x, y, z, value) -> {
+            double learnedValue = value;
+            if (residual) {
+                double estimate = base.at(x, y, z);
+                if (!Double.isFinite(estimate)) {
+                    return;
+                }
+                learnedValue = value - estimate;
+            }
             long key = BlockPos.asLong(x, y, z);
             float stored = next.getOrDefault(key, Float.NaN);
-            if (Float.isNaN(stored) || value > stored) {
-                next.put(key, (float) value);
+            if (Float.isNaN(stored) || learnedValue > stored) {
+                next.put(key, (float) learnedValue);
             }
         });
         values = next;
@@ -65,17 +105,25 @@ public final class LearnedFar {
         return values.size();
     }
 
-    /** {@code base}と覚えた値の大きい方。{@code base}が分からない点は分からないまま。 */
+    /**
+     * {@code base}を覚えた値で底上げした推定。{@link Mode#ABSOLUTE}なら覚えた値との大きい方、{@link Mode#RESIDUAL}なら覚えた差の
+     * 正の部分を足したもの。{@code base}が分からない点は分からないまま。
+     */
     public FarField over(FarField base) {
         Long2FloatOpenHashMap frozen = values;
-        if (frozen.isEmpty()) {
+        if (frozen.isEmpty() || mode == Mode.NONE) {
             return base;
         }
+        boolean residual = mode == Mode.RESIDUAL;
         return new FarField() {
             @Override
             public double at(int x, int y, int z) {
                 double estimate = base.at(x, y, z);
-                return Double.isFinite(estimate) ? Math.max(estimate, lookup(frozen, x, y, z)) : estimate;
+                if (!Double.isFinite(estimate)) {
+                    return estimate;
+                }
+                double learnedValue = lookup(frozen, x, y, z);
+                return residual ? estimate + Math.max(0.0, learnedValue) : Math.max(estimate, learnedValue);
             }
 
             @Override

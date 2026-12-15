@@ -13,6 +13,7 @@ import java.util.function.Function;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.jspecify.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.AStarPathfinder;
@@ -25,6 +26,7 @@ import net.prason.xaeronav.pathfinding.astar.PathStep;
 import net.prason.xaeronav.pathfinding.astar.RunCaps;
 import net.prason.xaeronav.pathfinding.astar.SearchLimits;
 import net.prason.xaeronav.pathfinding.astar.Tolerances;
+import net.prason.xaeronav.pathfinding.astar.WindowEdge;
 import net.prason.xaeronav.pathfinding.coarse.CoarseMap;
 import net.prason.xaeronav.pathfinding.coarse.CoarseRouter;
 import net.prason.xaeronav.pathfinding.coarse.LiveCoarseSampler;
@@ -259,6 +261,17 @@ public final class PathfindingExecutor {
     public CompletableFuture<PathResult> submit(CellSource view, BlockPos start, BlockPos goal, SearchLimits limits,
                                                  boolean costToGoGuideEnabled, int goalRadius, Carryover carried,
                                                  CostToGo prepared) {
+        return submit(view, start, goal, limits, costToGoGuideEnabled, goalRadius, carried, prepared, null);
+    }
+
+    /**
+     * 窓の縁の帯（{@link WindowEdge}）の床に着いたら目的地に届かなくても終える版。縁に着いた結果
+     * （{@link PathResult.Termination#REACHED_EDGE}）は、貪欲さを上げる再挑戦・上限の緩和・質の問い直しに回さない。
+     * どれも目的地へ届かせるための仕掛けで、縁で終えた部分経路はその対象ではない。
+     */
+    public CompletableFuture<PathResult> submit(CellSource view, BlockPos start, BlockPos goal, SearchLimits limits,
+                                                 boolean costToGoGuideEnabled, int goalRadius, Carryover carried,
+                                                 CostToGo prepared, @Nullable WindowEdge edge) {
         return submit(cancelled -> {
             // 立てない座標のまま探索すると経路が1本も伸びない。ブロックを読める場所での
             // 寄せ直しなので、メインスレッドへ戻さずここで行う
@@ -276,9 +289,10 @@ public final class PathfindingExecutor {
                     : costToGoGuideEnabled && goalInsideBounds
                             ? buildCostToGoGuide(view, resolvedStart, goal, cancelled) : null;
             return search(view, limits, MonotonicTime.millis() + limits.timeLimitMillis(), cancelled,
-                    costToGo, (pathfinder, c) ->
-                    pathfinder.search(resolvedStart, resolvedGoal, c, carried, goalRadius),
-                    goalInsideBounds);
+                    costToGo, (pathfinder, c) -> {
+                        pathfinder.windowEdge(edge);
+                        return pathfinder.search(resolvedStart, resolvedGoal, c, carried, goalRadius);
+                    }, goalInsideBounds);
         });
     }
 
@@ -336,6 +350,16 @@ public final class PathfindingExecutor {
                                                                   SearchLimits normalLimits, SearchLimits deepLimits,
                                                                   boolean costToGoGuideEnabled, int goalRadius,
                                                                   CostToGo prepared) {
+        return submitWithDeepFallback(normalView, deepView, start, goal, normalLimits, deepLimits,
+                costToGoGuideEnabled, goalRadius, prepared, null);
+    }
+
+    /** 窓の縁の帯で終える版（{@link #submit(CellSource, BlockPos, BlockPos, SearchLimits, boolean, int, Carryover, CostToGo, WindowEdge)}）。 */
+    public CompletableFuture<PathResult> submitWithDeepFallback(CellSource normalView, CellSource deepView,
+                                                                  BlockPos start, BlockPos goal,
+                                                                  SearchLimits normalLimits, SearchLimits deepLimits,
+                                                                  boolean costToGoGuideEnabled, int goalRadius,
+                                                                  CostToGo prepared, @Nullable WindowEdge edge) {
         return submit(cancelled -> {
             BlockPos resolvedStart = StanceFinder.resolveStart(normalView, start);
             BlockPos resolvedGoal = StanceFinder.resolveGoal(normalView, goal);
@@ -349,8 +373,10 @@ public final class PathfindingExecutor {
                 // 判定もこのワーカーで行い、ビューのスレッド所有権を保つ。
                 return search(normalView, normalLimits,
                         MonotonicTime.millis() + normalLimits.timeLimitMillis(), cancelled, costToGo,
-                        (pathfinder, c) -> pathfinder.search(resolvedStart, resolvedGoal, c,
-                                Carryover.NONE, goalRadius), false);
+                        (pathfinder, c) -> {
+                            pathfinder.windowEdge(edge);
+                            return pathfinder.search(resolvedStart, resolvedGoal, c, Carryover.NONE, goalRadius);
+                        }, false);
             }
 
             // 通常予算が先に届いたら、まだ走っている深い方をここで打ち切る。deepExecutor自体は
@@ -358,14 +384,17 @@ public final class PathfindingExecutor {
             AtomicBoolean normalWon = new AtomicBoolean(false);
             BooleanSupplier deepCancelled = () -> cancelled.getAsBoolean() || normalWon.get();
             CompletableFuture<PathResult> deepFuture = CompletableFuture.supplyAsync(() ->
-                    search(deepView, deepLimits, deepCancelled, costToGo, (pathfinder, c) ->
-                            pathfinder.search(resolvedStart, resolvedGoal, c, Carryover.NONE, goalRadius)),
-                    deepExecutor);
+                    search(deepView, deepLimits, deepCancelled, costToGo, (pathfinder, c) -> {
+                        pathfinder.windowEdge(edge);
+                        return pathfinder.search(resolvedStart, resolvedGoal, c, Carryover.NONE, goalRadius);
+                    }), deepExecutor);
 
-            PathResult normal = search(normalView, normalLimits, cancelled, costToGo, (pathfinder, c) ->
-                    pathfinder.search(resolvedStart, resolvedGoal, c, Carryover.NONE, goalRadius));
+            PathResult normal = search(normalView, normalLimits, cancelled, costToGo, (pathfinder, c) -> {
+                pathfinder.windowEdge(edge);
+                return pathfinder.search(resolvedStart, resolvedGoal, c, Carryover.NONE, goalRadius);
+            });
 
-            if (normal.complete() || cancelled.getAsBoolean()) {
+            if (normal.complete() || reachedEdge(normal) || cancelled.getAsBoolean()) {
                 normalWon.set(true);
                 deepFuture.cancel(true);
                 return normal;
@@ -374,7 +403,7 @@ public final class PathfindingExecutor {
             // ここではもう終わっているか、残りわずかのはず
             try {
                 PathResult deep = deepFuture.get();
-                return deep.complete() ? deep : normal;
+                return deep.complete() || reachedEdge(deep) ? deep : normal;
             } catch (ExecutionException | InterruptedException e) {
                 if (e instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
@@ -708,6 +737,10 @@ public final class PathfindingExecutor {
         return LiveCoarseSampler.sample(view, legBounds, legStart.getY(), cancelled);
     }
 
+    private static boolean reachedEdge(PathResult result) {
+        return result.termination() == PathResult.Termination.REACHED_EDGE;
+    }
+
     private static PathResult search(CellSource view, SearchLimits limits, BooleanSupplier cancelled, SearchCall run) {
         return search(view, limits, cancelled, null, run);
     }
@@ -752,6 +785,9 @@ public final class PathfindingExecutor {
         }
         AStarPathfinder pathfinder = new AStarPathfinder(view, firstPassLimits(limits), costToGo);
         PathResult result = run.search(pathfinder, cancelled);
+        if (reachedEdge(result)) {
+            return PathSafetyChecker.annotate(view, result);
+        }
         boolean capBlocked = pathfinder.bridgeRunCapBlocked() || pathfinder.submergedRunCapBlocked()
                 || pathfinder.fallDamageCapBlocked() || pathfinder.riskyJumpBlocked()
                 || pathfinder.placedBudgetBlocked() || pathfinder.placementBlockedByEmptyInventory();
@@ -762,7 +798,7 @@ public final class PathfindingExecutor {
         // 上限が本当に原因なら重みを上げても解けないので、その場合だけ下の緩和へ進む
         if (!result.complete() && result.termination() != PathResult.Termination.CANCELLED) {
             PathResult greedier = retryGreedier(view, limits, looseningDeadline, cancelled, costToGo, run, result);
-            if (greedier.complete()) {
+            if (greedier.complete() || reachedEdge(greedier)) {
                 return PathSafetyChecker.annotate(view, greedier);
             }
         }
@@ -853,7 +889,7 @@ public final class PathfindingExecutor {
             }
             SearchLimits greedy = new SearchLimits(limits.maxExpandedNodes(), remainingMillis, weight);
             PathResult attempt = run.search(new AStarPathfinder(view, greedy, costToGo), cancelled);
-            if (attempt.complete()) {
+            if (attempt.complete() || reachedEdge(attempt)) {
                 return attempt;
             }
         }
@@ -1013,7 +1049,8 @@ public final class PathfindingExecutor {
                     limits.heuristicWeight());
             AStarPathfinder stage = new AStarPathfinder(view, stageLimits, costToGo, tolerances);
             PathResult attempt = run.search(stage, cancelled);
-            if (attempt.complete()) {
+            // 窓の縁まで解き切れたなら、それ以上緩めずに縁から先を次の窓に任せる
+            if (attempt.complete() || reachedEdge(attempt)) {
                 return new Loosening(attempt, riskyJumpBlocked);
             }
             riskyJumpBlocked |= stage.riskyJumpBlocked();

@@ -33,12 +33,14 @@ import net.prason.xaeronav.pathfinding.astar.PathResult;
 import net.prason.xaeronav.pathfinding.astar.MovementType;
 import net.prason.xaeronav.pathfinding.astar.PathStep;
 import net.prason.xaeronav.pathfinding.astar.SearchLimits;
+import net.prason.xaeronav.pathfinding.astar.WindowEdge;
 import net.prason.xaeronav.pathfinding.async.GenerationGate;
 import net.prason.xaeronav.pathfinding.async.PathfindingExecutor;
 import net.prason.xaeronav.pathfinding.coarse.CoarseMap;
 import net.prason.xaeronav.pathfinding.coarse.CoarseRouter;
 import net.prason.xaeronav.pathfinding.flight.FlightRoute;
 import net.prason.xaeronav.pathfinding.navgraph.FarField;
+import net.prason.xaeronav.pathfinding.navgraph.LearnedFar;
 import net.prason.xaeronav.pathfinding.coarse.CoarseRides;
 import net.prason.xaeronav.pathfinding.navgraph.WindowRides;
 import net.prason.xaeronav.pathfinding.world.MinecartState;
@@ -72,6 +74,11 @@ public final class PathfindingState {
 
     /** 着地できる地面を探す深さ（ブロック）。{@code StanceFinder.VERTICAL_SEARCH}に合わせる。 */
     private static final int LANDING_GROUND_SEARCH_BLOCKS = 32;
+    /**
+     * ネザーの先読み生成中に、探索を窓の縁で終える帯の幅（{@link WindowEdge}）。目的地が窓の中心からこれより内側なら使わない
+     * （目的地そのものを狙えば足りる）。bench 4種48本（先読み50/秒・100/秒）で16を測った
+     */
+    private static final int NETHER_EDGE_BAND_BLOCKS = 16;
 
     /** 到着表示を出しておく長さ（tick）。過ぎたら目的地ごと片付ける。 */
     private static final int ARRIVAL_DISPLAY_TICKS = 100;
@@ -327,6 +334,7 @@ public final class PathfindingState {
     private static final int WARM_UP_IDLE_TICKS = 200;
     // 天井のある次元の3D粗層。目的地ごとに1つ組み、継ぎ足しにも使い回す
     private final NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+    private final NetherPrefetch prefetch = new NetherPrefetch();
     // 天井の無い次元の航法グラフ。目的地ごとに組み、歩くにつれて窓の差分だけ組み足す
     private final NavGraphGuide navGraphGuide = new NavGraphGuide();
     // 航法グラフが初めて組み上がるのを待っている（NAV_GRAPH_WAIT_MILLIS）。クライアントスレッドだけが触る
@@ -990,6 +998,7 @@ public final class PathfindingState {
         this.surfaceLegFailedAt = null;
         this.coarseRoutes.reset();
         this.voxelGuide.clear();
+        this.prefetch.clear();
         this.navGraphGuide.clear();
         this.awaitingNavGraph = false;
         this.navGraphWaitStartedMillis = 0L;
@@ -1222,6 +1231,7 @@ public final class PathfindingState {
             tickNoticeCountdowns();
             BlockPos currentGoal = goal;
             if (currentGoal == null) {
+                prefetch.clear();
                 warmUpWhenIdle();
                 return;
             }
@@ -1236,6 +1246,14 @@ public final class PathfindingState {
                     clear();
                 }
                 return;
+            }
+            // 3D粗層は地図があるときだけ組まれる。地図が無ければ生成した床の受け手が無い
+            if (XaeroPresence.mapPresent()) {
+                TickLaps.measure("nether prefetch",
+                        () -> prefetch.tick(mc, mc.player.blockPosition(), currentGoal, voxelGuide));
+                judgeNetherWaitOnFullWindow(mc.player, currentGoal);
+            } else {
+                prefetch.clear();
             }
             if (TransitGuide.INSTANCE.holdsRoute()) {
                 // 電車が運んでいる間は歩きの経路に意味がない。引くと、動くたびに「経路から外れた」と引き直し続ける
@@ -1266,6 +1284,13 @@ public final class PathfindingState {
             // Xaeroの世界地図やインベントリを開いている間、プレイヤーは動けない。ここで止めないと
             // 地図を眺めているだけの間ずっと同じ入力に対する探索が走り続ける。
             if (ClientCompat.screen(mc) != null) {
+                if (awaitingNavGraph && prefetch.active()) {
+                    // 最初の計画の生成待ちは地図の上で始まることが多い（目的地を地図で決める）。閉じるまで止めると、
+                    // 届いた生成を組み込む手順が進まず、待ちの上限だけが過ぎる。生成待ちの判定（holdFirstPlan）より前の、
+                    // 3D粗層・航法グラフの組み上がり待ちも同じ——ここで止めると判定に一度も届かない
+                    recalculate("waiting for nether generation");
+                    return;
+                }
                 // 一度きりの再挑戦だけは通す。地図で目的地を指定してそのまま地図で経路を眺めるのは
                 // 一番ありがちな操作で、ここで止めると「通常マージンでは届かなかった」遠い目的地の
                 // 経路が地図を閉じるまで出てこない（他の再計算トリガーはどれもプレイヤーが動くことを
@@ -1306,6 +1331,22 @@ public final class PathfindingState {
             tickRouteTriggers(mc, currentGoal, shown);
         } finally {
             TickLaps.measure("view publish", () -> publishNavigationView());
+        }
+    }
+
+    /**
+     * 最初の線を先行窓で出した後、プレイヤー中心の窓が出来たら生成を待つかを決める（{@link NetherPrefetch#holdFirstPlan}）。
+     * 線を出した後は探索のきっかけが来るまで{@link #recalculate}が呼ばれないので、ここで見る。待つと決まれば
+     * 航法グラフ待ちと同じく毎tick呼び直し、解けたら引き直す（それまで表示中の線は残る）。
+     */
+    private void judgeNetherWaitOnFullWindow(Player player, BlockPos currentGoal) {
+        if (!prefetch.wantsFullWindowJudgement() || computing || awaitingNavGraph) {
+            return;
+        }
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        if (full != null && prefetch.holdFirstPlan(full, true, searchStart(player), currentGoal, false, voxelGuide,
+                navGraphGuide)) {
+            awaitingNavGraph = true;
         }
     }
 
@@ -2114,6 +2155,13 @@ public final class PathfindingState {
         if (awaitingNavGraph) {
             return;
         }
+        if (navGraphGuided && goalGuide.costToGo() instanceof WindowField field
+                && prefetch.holdFirstPlan(field, navGraphGuide.latestFull(currentGoal) == field, start, currentGoal,
+                displayed == null, voxelGuide, navGraphGuide)) {
+            // 待つ間の表示と毎tickの呼び直しは航法グラフ待ちと同じ
+            awaitingNavGraph = true;
+            return;
+        }
 
         DetailPlan plan = climbing
                 ? DetailPlan.toSurface(start, surfaceY)
@@ -2134,8 +2182,10 @@ public final class PathfindingState {
         CostToGo prepared = preparedGuide(goalGuide, currentGoal, target);
         long myGeneration = generation.incrementAndGet();
         computing = true;
+        WindowEdge edge = goalGuide == null ? null : goalGuide.edgeFor(target, currentGoal);
         CompletableFuture<PathResult> future = submitDetailSearch(view, bounds, start, surfaceY, plan, attempt,
-                budget.deepInParallel(), budget.limits(), budget.deepLimits(), tuning.costToGoGuideEnabled(), prepared);
+                budget.deepInParallel(), budget.limits(), budget.deepLimits(), tuning.costToGoGuideEnabled(), prepared,
+                edge);
         Recalc recalc = new Recalc(trigger, forced, level, start, currentGoal, plan, attempt, renderRadius,
                 worthKeeping, keepGuide, goalGuide, prepared, view, tuning);
         generationGate.whenStillCurrent(future, myGeneration, TickLaps.timed("receive/recalculate", (result, error) -> {
@@ -2234,9 +2284,22 @@ public final class PathfindingState {
             return SearchBounds.around(level, start, target, margin.horizontal(),
                     verticalSearchMargin(level, margin.wide()), renderRadius);
         }
+        if (goalGuide.netherWindow()) {
+            return netherWindowBounds(level, start, renderRadius);
+        }
         boolean aimingAtLanding = goalGuide.landing() != null && target.equals(goalGuide.landing().target());
         return navGraphBounds(level, start, target, start, renderRadius, margin.horizontal(), aimingAtLanding,
                 goalGuide.costToGo());
+    }
+
+    /**
+     * 先読み生成中のネザーの探索の箱。プレイヤーを中心とする窓全体・全高（{@link GoalGuide#netherWindow}）。
+     * {@link #navGraphBounds}の帯は、目的地を狙ったまま窓の縁で終える探索（{@link WindowEdge}）には狭い——縁のどこで
+     * 終えるかはガイドが決め、その道は始点と目的地を結ぶ帯の外を回ることがある。
+     */
+    static SearchBounds netherWindowBounds(Level level, BlockPos player, int renderRadius) {
+        int window = NavGraphGuide.window(renderRadius);
+        return SearchBounds.around(level, player, player, window, level.getHeight(), window);
     }
 
     /**
@@ -2275,7 +2338,8 @@ public final class PathfindingState {
 
     private CompletableFuture<PathResult> submitDetailSearch(ChunkView view, SearchBounds bounds, BlockPos start,
             int surfaceY, DetailPlan plan, PendingEscalations.SearchAttempt attempt, boolean deepBudgetInParallel,
-            SearchLimits limits, SearchLimits deepLimits, boolean costToGoGuideEnabled, @Nullable CostToGo prepared) {
+            SearchLimits limits, SearchLimits deepLimits, boolean costToGoGuideEnabled, @Nullable CostToGo prepared,
+            @Nullable WindowEdge edge) {
         // 直前の再確認が不成立と判定したセルは、この探索でも選ばせない。避けないと、引き直した
         // 経路がまた同じセルを通って即座に無効と判断される（{@link RecentFailures}参照）
         List<BlockPos> avoided = recentFailures.avoided();
@@ -2291,10 +2355,10 @@ public final class PathfindingState {
             // 深い予算は別スレッドで同時に走るので、セルのキャッシュを共有させない
             return executor.submitWithDeepFallback(AvoidedCellSource.wrap(view, avoided),
                     AvoidedCellSource.wrap(view.forParallelSearch(), avoided), start, plan.target(),
-                    qualityLimits(limits), deepLimits, costToGoGuideEnabled, plan.goalRadius(), prepared);
+                    qualityLimits(limits), deepLimits, costToGoGuideEnabled, plan.goalRadius(), prepared, edge);
         }
         return executor.submit(AvoidedCellSource.wrap(view, avoided), start, plan.target(), limits,
-                costToGoGuideEnabled, plan.goalRadius(), Carryover.NONE, prepared);
+                costToGoGuideEnabled, plan.goalRadius(), Carryover.NONE, prepared, edge);
     }
 
     /** 詳細探索を投げた時点の判断材料。結果はそれが届いた時点の状態ではなく、これと突き合わせる。 */
@@ -2698,6 +2762,8 @@ public final class PathfindingState {
             return null;
         }
         boolean navGraphEnabled = XaeroNavConfig.INSTANCE.costToGoGuideEnabled();
+        // 先読み生成で窓が地形で埋まるネザー。窓全体の探索と縁で終える探索はこのときだけ（{@link GoalGuide#netherWindow}）
+        boolean prefetched = level.dimension() == Level.NETHER && prefetch.active();
         NavGraphGuide.Far far;
         CostToGo fallback = null;
         if (level.dimensionType().hasCeiling()) {
@@ -2708,12 +2774,16 @@ public final class PathfindingState {
                     () -> voxelGuide.forGoal(level, level.dimension(), player.blockPosition(), currentGoal,
                             XaeroNavConfig.INSTANCE.movementOptions().lavaBridgingEnabled()));
             if (voxel == null || !navGraphEnabled) {
-                return voxel == null ? null : new GoalGuide(voxel, false, null);
+                return voxel == null ? null : new GoalGuide(voxel, false, null, false, null);
             }
             // 窓の外が幾何下限だとネザーは3D粗層だけより悪い（実測1.257倍）。3D粗層が組み上がってから航法グラフを使う
             fallback = voxel;
+            // 先読み生成中は差分で覚え、倍率を上げる（NavGraphGuide#PREFETCH_VOXEL_FAR_SCALE）。差分を覚えずに倍率だけ上げても、
+            // 値そのものを覚えたまま倍率を上げても、bench で1.1倍を超える経路が残った
+            double scale = prefetched ? NavGraphGuide.PREFETCH_VOXEL_FAR_SCALE : NavGraphGuide.VOXEL_FAR_SCALE;
             far = new NavGraphGuide.Far("3D coarse layer", voxel, () -> FarField.of(
-                    (x, y, z) -> NavGraphGuide.VOXEL_FAR_SCALE * voxel.estimate(x, y, z)), false, true);
+                    (x, y, z) -> scale * voxel.estimate(x, y, z)), false,
+                    prefetched ? LearnedFar.Mode.RESIDUAL : LearnedFar.Mode.ABSOLUTE);
         } else if (!navGraphEnabled) {
             return null;
         } else {
@@ -2726,18 +2796,19 @@ public final class PathfindingState {
                 // 推定の上で後ろになる縁は種にしない（NavGraphGuide.Far#forwardOnly）
                 double scale = map == null ? 1.0 : CoarseRouter.unknownMultiplier(map);
                 far = new NavGraphGuide.Far("straight line x" + String.format(Locale.ROOT, "%.1f", scale),
-                        map == null ? currentGoal : map, () -> FarField.straightLineTo(currentGoal, scale), true, false);
+                        map == null ? currentGoal : map, () -> FarField.straightLineTo(currentGoal, scale), true,
+                        LearnedFar.Mode.NONE);
             } else {
                 CoarseRides rides = longRouteRides();
                 // 地表を解いた推定はトロッコの線路を知らない。トロッコを持っていて覚えた線路がある回は層1のまま
                 CostToGo surface = rides.network().isEmpty() ? coarseRoutes.surfaceFarFor(currentGoal) : null;
                 if (surface != null) {
                     far = new NavGraphGuide.Far("surface grid", surface,
-                            () -> FarField.byGoal(FarField.of(surface), FarField.UNKNOWN), false, false);
+                            () -> FarField.byGoal(FarField.of(surface), FarField.UNKNOWN), false, LearnedFar.Mode.NONE);
                 } else {
                     far = map == null ? null
                             : new NavGraphGuide.Far("layer 1", layer1Source(map, rides),
-                                    () -> layer1Far(map, currentGoal, rides), false, false);
+                                    () -> layer1Far(map, currentGoal, rides), false, LearnedFar.Mode.NONE);
                 }
             }
         }
@@ -2746,9 +2817,17 @@ public final class PathfindingState {
                         XaeroNavConfig.INSTANCE.movementOptions(), far, windowRides(level, player, renderRadius)));
         // 窓の中の目的地が殻に繋がっていない回は使わない。窓全体の値が縁の外の推定だけから来る
         if (field != null && field.reachesGoal()) {
-            return new GoalGuide(field, true, level.dimension() == Level.END ? landing(level, field, from) : null);
+            Landing landing = level.dimension() == Level.END ? landing(level, field, from) : null;
+            return new GoalGuide(field, true, landing, prefetched, prefetched ? windowEdge(field, currentGoal) : null);
         }
-        return fallback == null ? null : new GoalGuide(fallback, false, null);
+        return fallback == null ? null : new GoalGuide(fallback, false, null, false, null);
+    }
+
+    /** 目的地が窓の縁の帯より外なら、その帯（{@link #NETHER_EDGE_BAND_BLOCKS}）。内側なら目的地を狙えば足りるので{@code null}。 */
+    private static @Nullable WindowEdge windowEdge(WindowField field, BlockPos goal) {
+        int edge = field.radius() - NETHER_EDGE_BAND_BLOCKS;
+        int fromCenter = Math.max(Math.abs(goal.getX() - field.centerX()), Math.abs(goal.getZ() - field.centerZ()));
+        return fromCenter > edge ? new WindowEdge(field.centerX(), field.centerZ(), edge, field.radius()) : null;
     }
 
     /**
@@ -2849,8 +2928,20 @@ public final class PathfindingState {
     /**
      * {@link #goalGuide}の結果。{@code navGraph}なら探索の作り方も変える（{@link #navGraphLimits}・{@link #navGraphBounds}）。
      * {@code landing}があれば目的地ではなくそこを狙う（ジ・エンドだけ。{@link #landing}）。
+     *
+     * @param netherWindow 先読み生成中のネザー。探索はプレイヤーを中心とする窓全体を見る（{@link #netherWindowBounds}）。
+     *                     ガイドの道は始点と目的地を結ぶ帯から大きく外れることがある
+     * @param edge         目的地を狙う探索を、窓の縁の帯の床で終えてよい（{@link WindowEdge}）。目的地が帯より内側なら{@code null}。
+     *                     先読み生成の無いネザーでは使わない: 地形を知らない窓のガイドは見積もりが過小で、縁まで解き切ると
+     *                     その過小な出口へ寄る（一点を狙う着地点では、生成なしのbenchで4種中3種が悪化した）
      */
-    record GoalGuide(CostToGo costToGo, boolean navGraph, @Nullable Landing landing) {
+    record GoalGuide(CostToGo costToGo, boolean navGraph, @Nullable Landing landing, boolean netherWindow,
+                     @Nullable WindowEdge edge) {
+
+        /** {@code target}を狙う探索に渡す縁。目的地そのものを狙う探索だけ（中間目標には使わない）。 */
+        @Nullable WindowEdge edgeFor(BlockPos target, BlockPos currentGoal) {
+            return target.equals(currentGoal) ? edge : null;
+        }
     }
 
     /** 着地点があれば、目的地を狙うはずだった目標をそこへ差し替える。 */

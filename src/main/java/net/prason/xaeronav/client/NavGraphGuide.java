@@ -169,9 +169,11 @@ final class NavGraphGuide {
     /** @param floored 航法グラフの下端をプレイヤーと目的地の高さで切るか（{@link NavGraph#floorBelow}） */
     /**
      * @param rides トロッコの手の材料。辺には効かない（{@link #sameEdges}）が、変わったらガイドを組み直す
+     * @param learning 窓の外の推定の覚え方（{@link Far#learning}）。辺には効かないが、変わったら古い窓は使わない——
+     *                 ネザーの先読み生成を案内の途中で切り替えると、倍率と覚え方の違う窓のまま縁で終える探索が走る
      */
     private record Key(ResourceKey<Level> dimension, BlockPos goal, MovementOptions options, boolean canPlaceBlocks,
-                       int window, int minY, int maxY, boolean floored, WindowRides rides) {
+                       int window, int minY, int maxY, boolean floored, WindowRides rides, LearnedFar.Mode learning) {
 
         /** 辺が同じになるか。目的地の高さは辺に効かない（{@link NavGraph#retarget}）。 */
         boolean sameEdges(@Nullable Key other) {
@@ -182,7 +184,11 @@ final class NavGraphGuide {
         }
     }
 
-    private record Built(Key key, BlockPos center, WindowField field) {
+    /**
+     * @param farSource 窓の外の推定の出どころ（{@link Far#source}）。どの推定で組んだ窓かを見るためのもの
+     * @param ahead     最初の組み立てで先に出す、目的地へ寄せた小さい窓（{@link #AHEAD_RADIUS_SEVENTHS}）
+     */
+    private record Built(Key key, BlockPos center, WindowField field, @Nullable Object farSource, boolean ahead) {
     }
 
     /**
@@ -191,9 +197,14 @@ final class NavGraphGuide {
      * @param name ログに出す名前
      * @param make 段取りの1本で呼ぶ
      * @param forwardOnly 組み直すたびに、窓の中心より推定の上で目的地から遠い縁を種から外す（{@link FarField#forwardOf}）
-     * @param learns 組んだ窓の値を覚えて、後の窓の外の推定の下限にする（{@link LearnedFar}）。推定が過小なネザーの3D粗層だけ
+     * @param learning 組んだ窓の値を覚えて、後の窓の外の推定を底上げする（{@link LearnedFar}）。推定が過小なネザーの3D粗層だけ。
+     *                 覚え方が変わったら覚えた値を捨て、外の推定も作り直す（{@code make}の倍率も覚え方と一緒に変わる）
      */
-    record Far(String name, Object source, Supplier<FarField> make, boolean forwardOnly, boolean learns) {
+    record Far(String name, Object source, Supplier<FarField> make, boolean forwardOnly, LearnedFar.Mode learning) {
+
+        boolean learns() {
+            return learning != LearnedFar.Mode.NONE;
+        }
     }
 
     /**
@@ -204,6 +215,13 @@ final class NavGraphGuide {
      * 払って入り、最適の1.29倍）。実測（ネザー長距離12本・既存の地形10本）で1.15倍でも同じ悪化が出て、1.0倍で消えた。
      */
     static final double VOXEL_FAR_SCALE = 1.0;
+
+    /**
+     * 先読み生成中のネザーで3D粗層に掛ける倍率。差分を覚える（{@link LearnedFar.Mode#RESIDUAL}）ときだけ使う。
+     * 覚えた差が付くのは窓が通った所だけなので、まだ通っていない側の出口は素の推定のまま安く見える。1.1倍でその偏りを埋める。
+     * bench（4種48本、先読み50/秒・100/秒）で1.15倍は1本が1.1倍を超え、差分を覚えずに倍率だけ上げても出口は変わらなかった
+     */
+    static final double PREFETCH_VOXEL_FAR_SCALE = 1.1;
 
     private volatile @Nullable Built built;
     private volatile boolean building;
@@ -237,9 +255,10 @@ final class NavGraphGuide {
     private @Nullable NavGraph graph;
     private @Nullable Key graphKey;
     private @Nullable Object farSource;
+    private volatile boolean rebuildRequested;
     private FarField far = FarField.UNKNOWN;
-    /** 段取りの1本だけが触る。目的地とグラフの条件が同じ間だけ覚える。 */
-    private final LearnedFar learned = new LearnedFar();
+    /** 段取りの1本だけが触る。目的地とグラフの条件と覚え方が同じ間だけ覚える。 */
+    private LearnedFar learned = new LearnedFar(LearnedFar.Mode.ABSOLUTE);
 
     /**
      * 今の目的地のガイド。無ければ組み始めて{@code null}を返す。<b>メインスレッドから呼ぶこと。</b>
@@ -262,7 +281,7 @@ final class NavGraphGuide {
         // ネザーは通路が縦に積まれていて下の層を通る経路が普通にある。エンドはもともと島だけでノードが少ない
         boolean floored = !level.dimensionType().hasCeiling() && level.dimension() != Level.END;
         Key key = new Key(level.dimension(), goal, options, canPlaceBlocks(player, options), window, minY, maxY,
-                floored, rides);
+                floored, rides, far == null ? LearnedFar.Mode.NONE : far.learning());
         RoutingMode mode = XaeroNavConfig.INSTANCE.routingMode();
         Built current = built;
         boolean usable = current != null && current.key().equals(key);
@@ -276,10 +295,19 @@ final class NavGraphGuide {
                     + "(moved {} of {} blocks, player={})", Math.max(Math.abs(at.getX() - current.center().getX()),
                     Math.abs(at.getZ() - current.center().getZ())), rebuildMoveBlocks(mode), at.toShortString());
         }
-        if ((moved || stallRebuild || edgeRebuild) && !building && !failedRecently()) {
+        if ((moved || stallRebuild || edgeRebuild || rebuildRequested) && !building && !failedRecently()) {
+            rebuildRequested = false;
             start(level, player, key, at, far, mode);
         }
         return usable ? current.field() : null;
+    }
+
+    /**
+     * 次の{@link #forGoal}で、動いていなくても組み直す。窓の外の推定（3D粗層）を差し替えたのに、立ち止まって
+     * 待っている間は移動の引き金が立たないため（{@link NetherPrefetch#holdFirstPlan}）。
+     */
+    void requestRebuild() {
+        rebuildRequested = true;
     }
 
     /** 組み立てに失敗して、組み直しを見合わせている間か。この間は組み上がりを待たずに従来の探索で進めること。 */
@@ -294,6 +322,18 @@ final class NavGraphGuide {
     @Nullable WindowField latest(BlockPos goal) {
         Built current = built;
         return current != null && current.key().goal().equals(goal) ? current.field() : null;
+    }
+
+    /** いま出来上がっている、この目的地のプレイヤー中心の窓（先に出す小さい窓ではないもの）。無ければ{@code null}。 */
+    @Nullable WindowField latestFull(BlockPos goal) {
+        Built current = built;
+        return current != null && !current.ahead() && current.key().goal().equals(goal) ? current.field() : null;
+    }
+
+    /** いま出来上がっている、この目的地のガイドが、窓の外を何で見積もって組まれたか（{@link Far#source}）。無ければ{@code null}。 */
+    @Nullable Object latestFarSource(BlockPos goal) {
+        Built current = built;
+        return current != null && current.key().goal().equals(goal) ? current.farSource() : null;
     }
 
     /**
@@ -414,14 +454,14 @@ final class NavGraphGuide {
                             () -> generation.get() != myGeneration, !waiting ? null : ahead ->
                                     Minecraft.getInstance().execute(() -> {
                                 if (generation.get() == myGeneration && building) {
-                                    built = new Built(key, at, ahead);
+                                    built = new Built(key, at, ahead, farMap == null ? null : farMap.source(), true);
                                 }
                             }));
                     load.record(began, MonotonicTime.millis(), captureMillis, refreshed);
                     if (refreshed != null) {
                         farScale.observe(refreshed.field(), at);
                         if (farMap != null && farMap.learns()) {
-                            learned.record(refreshed.field());
+                            learned.record(refreshed.field(), far);
                         }
                         if (generation.get() == myGeneration && LOGGER.isDebugEnabled()
                                 && logGate.changed(true, MonotonicTime.millis(), LOG_INTERVAL_MILLIS)) {
@@ -446,7 +486,7 @@ final class NavGraphGuide {
                         return;
                     }
                     failures = 0;
-                    built = new Built(key, at, refreshed.field());
+                    built = new Built(key, at, refreshed.field(), farMap == null ? null : farMap.source(), false);
                     retargeted = false;
                 }));
     }
@@ -519,6 +559,12 @@ final class NavGraphGuide {
                 }
             }
         }
+        if (farMap != null && farMap.learns() && farMap.learning() != learned.mode()) {
+            learned = new LearnedFar(farMap.learning());
+            far = FarField.UNKNOWN;
+            farSource = null;
+            farScale.reset();
+        }
         Object source = farMap == null ? null : farMap.source();
         if (source != farSource || far == FarField.UNKNOWN) {
             far = farMap == null ? FarField.straightLineTo(key.goal()) : farMap.make().get();
@@ -569,6 +615,7 @@ final class NavGraphGuide {
         generation.incrementAndGet();
         built = null;
         building = false;
+        rebuildRequested = false;
         stalled = false;
         retargeted = false;
         nextStallRebuildMillis = 0L;

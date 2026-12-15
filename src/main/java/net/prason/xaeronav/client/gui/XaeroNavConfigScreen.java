@@ -135,6 +135,9 @@ public final class XaeroNavConfigScreen extends OptionsSubScreen {
                 "gui.xaeronav.config.strict_limits.tooltip", cfg.strictLimits(), cfg::setStrictLimits));
         addBig.accept(boolOption("gui.xaeronav.config.deep_look_ahead_enabled",
                 cfg.deepLookAheadEnabled(), cfg::setDeepLookAheadEnabled));
+        addBig.accept(boolOptionWithTooltip("gui.xaeronav.config.nether_prefetch_enabled",
+                "gui.xaeronav.config.nether_prefetch_enabled.tooltip",
+                cfg.netherPrefetchEnabled(), cfg::setNetherPrefetchEnabled));
         addBig.accept(boolOption("gui.xaeronav.config.flight_routing_enabled",
                 cfg.flightRoutingEnabled(), cfg::setFlightRoutingEnabled));
         addBig.accept(boolOption("gui.xaeronav.config.flight_clearance",
@@ -236,6 +239,7 @@ public final class XaeroNavConfigScreen extends OptionsSubScreen {
         add("gui.xaeronav.config.fall_damage_tolerance_enabled", cfg::fallDamageToleranceEnabled, cfg::setFallDamageToleranceEnabled);
         add("gui.xaeronav.config.strict_limits", cfg::strictLimits, cfg::setStrictLimits);
         add("gui.xaeronav.config.deep_look_ahead_enabled", cfg::deepLookAheadEnabled, cfg::setDeepLookAheadEnabled);
+        add("gui.xaeronav.config.nether_prefetch_enabled", cfg::netherPrefetchEnabled, cfg::setNetherPrefetchEnabled);
         add("gui.xaeronav.config.flight_routing_enabled", cfg::flightRoutingEnabled, cfg::setFlightRoutingEnabled);
         add("gui.xaeronav.config.flight_clearance", () -> cfg.flightClearanceDetourBlocks() > 0, cfg::setFlightClearanceEnabled);
         add("gui.xaeronav.config.hud_enabled", cfg::hudEnabled, cfg::setHudEnabled);

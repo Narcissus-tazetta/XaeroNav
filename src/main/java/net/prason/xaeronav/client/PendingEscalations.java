@@ -128,7 +128,9 @@ final class PendingEscalations {
             // 粗い経由地チェーンの成否は通常探索の見込みについて何も言っていないので、そちらでは書き換えない
             plainBudgetExhaustedAt = budgetExhausted ? start : null;
         }
-        boolean unreached = !result.complete() && !attempt.coarseGuided() && retryTargetInBox;
+        // 窓の縁で終えた経路（REACHED_EDGE）は届かなかったのではなく、縁から先を次の窓で継ぎ足す
+        boolean unreached = !result.complete() && result.termination() != PathResult.Termination.REACHED_EDGE
+                && !attempt.coarseGuided() && retryTargetInBox;
         boolean needsWide = unreached && !budgetExhausted;
         // 予算不足に対する最初の答えは「予算を積む」。深い予算を挟まず区間分割へ来ると、区間分割も
         // 同じ予算不足で失敗する
