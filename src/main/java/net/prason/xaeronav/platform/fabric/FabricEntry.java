@@ -69,7 +69,11 @@ public final class FabricEntry implements ClientModInitializer {
         //? if >=1.21.9 {
         /^// 半透明の地形まで描き終えた後。以前のAFTER_TRANSLUCENTに当たる。1.21.10のjarは1.21.9でも使うが、1.21.9のFabric APIには
         // WorldRenderEventsが無いので、1.21.10ではFabricLevelRendererMixinが同じ位置で描く
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /^¹// 自前のパスを開くので、メインパスが閉じた直後に描く。
+        LevelRenderEvents.AFTER_RENDER_PASS.register(context -> XaeroNavClient.PATH_RENDERER.render(
+                new com.mojang.blaze3d.vertex.PoseStack(), ClientCompat.mainCamera(Minecraft.getInstance())));
+        ¹^///?} else if >=26.1 {
         /^¹LevelRenderEvents.END_MAIN.register(context -> XaeroNavClient.PATH_RENDERER.render(
                 context.poseStack(), ClientCompat.mainCamera(Minecraft.getInstance())));
         ¹^///?} else if >=1.21.11 {
@@ -77,7 +81,11 @@ public final class FabricEntry implements ClientModInitializer {
                 context.matrices(), ClientCompat.mainCamera(Minecraft.getInstance())));
         ¹^///?}
         HudElementRegistry.addLast(ResourceLocation.fromNamespaceAndPath(XaeroNav.MOD_ID, "hud"),
+                //? if >=26.4 {
+                /^¹graphics -> XaeroNavClient.HUD.render(graphics));
+                ¹^///?} else {
                 (graphics, tickCounter) -> XaeroNavClient.HUD.render(graphics));
+                //?}
         ^///?} else {
         WorldRenderEvents.AFTER_TRANSLUCENT.register(
                 context -> XaeroNavClient.PATH_RENDERER.render(context.matrixStack(), context.camera()));

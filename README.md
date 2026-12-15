@@ -51,7 +51,8 @@ Without a map mod installed, set a destination with `/xaeronav goto <x> <y> <z>`
 <details>
 <summary>Supported Minecraft versions and loaders</summary>
 
-- Minecraft 26.3, on Forge 66.0.9+ or Fabric (Fabric Loader 0.19.0+ and Fabric API 0.161.0+)
+- Minecraft 26.4, on Forge 67.0.5+ or Fabric (Fabric Loader 0.20.0+ and Fabric API 0.169.4+)
+- Minecraft 26.3, on NeoForge 26.3.0.119+, Forge 66.0.9+, or Fabric (Fabric Loader 0.19.0+ and Fabric API 0.161.0+)
 - Minecraft 26.2, on NeoForge 26.2.0.88+, Forge 65.1.3+, or Fabric (Fabric Loader 0.19.0+ and
   Fabric API 0.161.0+)
 - Minecraft 26.1.2, on NeoForge 26.1.2.112+, Forge 64.1.3+, or Fabric (Fabric Loader 0.19.0+ and
@@ -75,7 +76,7 @@ Without a map mod installed, set a destination with `/xaeronav goto <x> <y> <z>`
   Fabric API 0.100.8+). The Fabric jar also runs on Minecraft 1.20.5 (Fabric API 0.97.8+)
 - Minecraft 1.20.4, on NeoForge 20.4+, Forge 49.1.10+, or Fabric (Fabric Loader 0.15.11+ and
   Fabric API 0.97.3+). The Fabric jar also runs on Minecraft 1.20.3 (Fabric API 0.91.1+)
-- Minecraft 1.20.2, on Forge 48+ or Fabric (Fabric Loader 0.15.11+ and Fabric API 0.91.6+)
+- Minecraft 1.20.2, on NeoForge 20.2.93+, Forge 48+, or Fabric (Fabric Loader 0.15.11+ and Fabric API 0.91.6+)
 - Minecraft 1.20.1, on Forge 47.4.23+ or Fabric (Fabric Loader 0.15.11+ and Fabric API). The jars also
   run on Minecraft 1.20, with Forge 46+ or Fabric API 0.83.0+
 - Minecraft 1.19.2, on Forge 43+ or Fabric (Fabric Loader 0.15.11+ and Fabric API 0.77.0+)
@@ -90,7 +91,8 @@ Without a map mod installed, set a destination with `/xaeronav goto <x> <y> <z>`
 
 Minimum versions: World Map 1.44.2 / Minimap 26.4.2 on 1.21.1, 1.21.4, 1.21.5 and 1.20.4,
 World Map 1.46.0 / Minimap 26.5.0 on 26.1.2, 1.21.11, 1.21.10, 1.21.8, 1.20.1, 1.19.2, 1.18.2 and 1.16.5,
-World Map 1.46.1 / Minimap 26.5.1 on 26.2, World Map 1.46.4 / Minimap 26.5.3 on 26.3.
+World Map 1.46.1 / Minimap 26.5.1 on 26.2, World Map 1.46.4 / Minimap 26.5.3 on 26.3,
+World Map 1.47.6 / Minimap 26.6.5 on 26.4.
 World Map 1.40.6 / Minimap 25.3.5 on 1.21.3.
 Xaero no longer updates its mods for some versions, so there the last releases work:
 World Map 1.39.12 / Minimap 25.2.10 on 1.20.2, 1.20.5 and 1.20.6 (Forge: Minimap 25.2.12),
@@ -165,7 +167,7 @@ With [Diorama](https://modrinth.com/mod/diorama-map) 0.8.1 or later installed yo
 
 Long-distance guidance uses Xaero's map data, so with Diorama alone XaeroNav guides you within
 loaded chunks and extends the route as you move. It works wherever Diorama is published: Fabric
-1.20.1, 1.21 to 1.21.11 and 26.1 to 26.3, NeoForge 1.21.1 to 26.2, and Forge 1.20.1.
+1.20.1, 1.21 to 1.21.11 and 26.1 to 26.3, NeoForge 1.21.1 to 26.3, and Forge 1.20.1.
 
 ## Setting a destination
 

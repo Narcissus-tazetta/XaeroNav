@@ -74,10 +74,10 @@ jobs:
             SERVER=true
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
             CHANGED=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.sha }}")
-            if echo "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml|stonecutter\.properties\.toml|settings\.gradle\.kts|src/main/java/net/prason/xaeronav/mixin/|src/main/java/net/prason/xaeronav/client/ClientTickHandler\.java|src/main/java/net/prason/xaeronav/xaero/XaeroHook(Probe|RuntimeProbe)\.java|src/main/resources/.*\.mixins\.json)'; then
+            if echo "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml|stonecutter\.properties\.toml|settings\.gradle\.kts|neoforge-26\.3/|build\.neoforge-1202\.gradle\.kts|src/main/java/net/prason/xaeronav/mixin/|src/main/java/net/prason/xaeronav/client/ClientTickHandler\.java|src/main/java/net/prason/xaeronav/xaero/XaeroHook(Probe|RuntimeProbe)\.java|src/main/resources/.*\.mixins\.json)'; then
               FULL=true
             fi
-            if echo "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml|stonecutter\.properties\.toml|settings\.gradle\.kts|gradle\.properties|gradle/|buildSrc/|build(\.forge(-legacy|-116)?|\.fabric|\.neoforge)?\.gradle\.kts|stonecutter\.gradle\.kts|src/main/(java|resources)/)'; then
+            if echo "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml|stonecutter\.properties\.toml|settings\.gradle\.kts|gradle\.properties|gradle/|buildSrc/|build(\.forge(-legacy|-116)?|\.fabric(-26)?|\.neoforge(-1202)?)?\.gradle\.kts|stonecutter\.gradle\.kts|src/main/(java|resources)/)'; then
               SERVER=true
             fi
           fi
@@ -95,6 +95,20 @@ jobs:
           echo "canonical_node=$CANON" >> "$GITHUB_OUTPUT"
           if [ "${{ steps.full.outputs.full }}" = "true" ]; then
             RUNTIME=$NODES
+            # mc-runtime-testの配布がローダーごとに揃い次第、自動で起動確認へ戻す。
+            status=$(curl -sS --retry 3 -o "$RUNNER_TEMP/mcrt.json" -w '%{http_code}' \
+              https://api.github.com/repos/headlesshq/mc-runtime-test-mod/releases/tags/26.4-latest)
+            case "$status" in
+              200) assets=$(jq -c '[.assets[].name]' "$RUNNER_TEMP/mcrt.json") ;;
+              404) assets='[]' ;;
+              *) echo "::error::mc-runtime-test の確認に失敗しました (HTTP $status)"; exit 1 ;;
+            esac
+            for loader in fabric forge; do
+              if ! jq -e --arg file "mc-runtime-test-26.4-$loader-latest.jar" 'index($file) != null' <<< "$assets" >/dev/null; then
+                echo "::warning::mc-runtime-test 未配布のため 26.4-$loader のクライアント起動テストを保留します"
+                RUNTIME=$(jq -c --arg node "26.4-$loader" '[.[] | select(.node != $node)]' <<< "$RUNTIME")
+              fi
+            done
           else
             RUNTIME=$(echo "$NODES" | jq -c --arg c "$CANON" '[.[] | select(.node == $c)]')
           fi
@@ -267,8 +281,8 @@ jobs:
       # 26.3の描画層（renderpearl）はXvfbの上でOpenGLの窓を作れず（「Couldn't find matching GLX visual」。sRGB対応の
       # fbconfigはあるが原因は未確定）、Vulkanへ落ちる。ランナーにはVK_KHR_surfaceを持つVulkanの実装が無いので、
       # lavapipe（CPUで描くVulkan）を入れる
-      - name: Install a software Vulkan driver for 26.3
-        if: matrix.node.minecraft == '26.3'
+      - name: Install a software Vulkan driver for 26.3 and 26.4
+        if: matrix.node.minecraft == '26.3' || matrix.node.minecraft == '26.4'
         run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -y mesa-vulkan-drivers > /dev/null
 
       # 上のウォッチが効かなかったときの最後の砦。ここで打ち切っても後続の

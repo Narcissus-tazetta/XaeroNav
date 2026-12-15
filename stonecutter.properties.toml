@@ -138,6 +138,43 @@ deps.xaero_minimap = "26.5.0"
 deps.xaero_worldmap_min = "1.46.0"
 deps.xaero_minimap_min = "26.5.0"
 
+[forge."26.4"]
+deps.minecraft = "26.4"
+deps.forge = "67.0.5"
+deps.forge_loader_range = "[67,)"
+deps.mixinextras = "0.5.5"
+deps.xaerolib = "1.8.12"
+deps.xaero_worldmap = "1.47.6"
+deps.xaero_minimap = "26.6.5"
+deps.xaero_worldmap_min = "1.47.6"
+deps.xaero_minimap_min = "26.6.5"
+
+[fabric."26.4"]
+deps.minecraft = "26.4"
+deps.fabric_loader = "0.20.1"
+deps.fabric_loader_range = ">=0.20.0"
+deps.fabric_api = "0.169.4+26.4"
+deps.fabric_api_range = "0.169.4+26.4"
+deps.modmenu = "22.0.0-rc.1"
+deps.mixinextras = "0.5.3"
+deps.night_config = "3.8.3"
+deps.xaerolib = "1.8.12"
+deps.xaero_worldmap = "1.47.6"
+deps.xaero_minimap = "26.6.5"
+deps.xaero_worldmap_min = "1.47.6"
+deps.xaero_minimap_min = "26.6.5"
+
+[neoforge."26.3"]
+deps.minecraft = "26.3"
+deps.neoforge = "26.3.0.119"
+deps.neoforge_range = "[26.3.0.119,)"
+deps.neoforge_loader_range = "[4,)"
+deps.xaerolib = "1.7.17"
+deps.xaero_worldmap = "1.46.4"
+deps.xaero_minimap = "26.5.3"
+deps.xaero_worldmap_min = "1.46.4"
+deps.xaero_minimap_min = "26.5.3"
+
 [forge."26.3"]
 deps.minecraft = "26.3"
 deps.forge = "66.0.9"
@@ -441,6 +478,18 @@ deps.xaero_worldmap = "1.46.0"
 deps.xaero_minimap = "26.5.0"
 deps.xaero_worldmap_min = "1.44.2"
 deps.xaero_minimap_min = "26.4.2"
+
+[neoforge."1.20.2"]
+deps.minecraft = "1.20.2"
+deps.neoforge = "20.2.93"
+deps.mixinextras = "0.3.1"
+deps.neoforge_range = "[20.2.93,)"
+deps.neoforge_loader_range = "[1,)"
+deps.xaerolib = "none"
+deps.xaero_worldmap = "modrinth:1.39.12_NeoForge_1.20.2"
+deps.xaero_minimap = "modrinth:25.2.10_NeoForge_1.20.2"
+deps.xaero_worldmap_min = "1.39.12"
+deps.xaero_minimap_min = "25.2.10"
 
 [fabric."1.20.2"]
 deps.minecraft = "1.20.2"

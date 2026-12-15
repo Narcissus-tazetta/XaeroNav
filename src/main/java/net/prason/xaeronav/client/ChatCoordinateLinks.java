@@ -50,7 +50,11 @@ public final class ChatCoordinateLinks {
         }
         List<Segment> segments = new ArrayList<>();
         StringBuilder text = new StringBuilder();
+        //? if >=26.4 {
+        /*message.visitWithoutResult((style, content) -> {
+        *///?} else {
         message.visit((style, content) -> {
+        //?}
             segments.add(new Segment(text.length(), content, style));
             text.append(content);
             return Optional.empty();

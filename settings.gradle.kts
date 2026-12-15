@@ -44,8 +44,10 @@ stonecutter {
             node("$minecraft-$it", minecraft, "build.$it.gradle.kts")
         }
 
-        // NeoForge 26.3は安定版（betaでない版）が出るまで足さない
-        match("26.3", "forge")
+        // NeoForge 26.4は安定版（betaでない版）が出るまで足さない
+        match("26.4", "forge")
+        node("26.4-fabric", "26.4", "build.fabric-26.gradle.kts")
+        match("26.3", "neoforge", "forge")
         node("26.3-fabric", "26.3", "build.fabric-26.gradle.kts")
         match("26.2", "neoforge", "forge")
         node("26.2-fabric", "26.2", "build.fabric-26.gradle.kts")
@@ -60,8 +62,9 @@ stonecutter {
         match("1.21.1", "neoforge", "fabric", "forge")
         match("1.20.6", "neoforge", "fabric", "forge")
         match("1.20.4", "neoforge", "fabric", "forge")
-        // NeoForge 20.2はbetaしか無い
         match("1.20.2", "fabric", "forge")
+        // 20.2にはModDevGradleが要求するGradle Module Metadataが無い。
+        node("1.20.2-neoforge", "1.20.2", "build.neoforge-1202.gradle.kts")
         match("1.20.1", "fabric")
         match("1.19.2", "fabric")
         match("1.18.2", "fabric")
@@ -72,7 +75,7 @@ stonecutter {
         // （1.17〜1.20.1向け、上流もこちらへの移行を推奨）ので専用のビルドスクリプトを充てる。
         // NeoForge 1.20.1は見送り——その版のNeoForgeはForgeとjarレベルで互換で
         // （NeoForge自身も1.20.1ではForgeの使用を推奨）、Xaero側も"neoforge"向けの
-        // 1.20.1ビルドを配っていない（1.20.4からしか無い）
+        // 1.20.1ビルドを配っていない
         node("1.20.1-forge", "1.20.1", "build.forge-legacy.gradle.kts")
         // 1.18.2・1.19.2のForgeも同じlegacyforgeプラグイン（1.17〜1.20.1向け）で作る
         node("1.19.2-forge", "1.19.2", "build.forge-legacy.gradle.kts")
@@ -85,6 +88,7 @@ stonecutter {
 gradle.extensions.extraProperties.set("xaeronav.allNodes", allNodes.toList())
 
 gradle.beforeProject {
+    if (name == "1.20.2-neoforge") extensions.extraProperties.set("loom.platform", "neoforge")
     if (name == "1.16.5-forge") {
         extensions.extraProperties.set("loom.platform", "forge")
     }

@@ -10,8 +10,17 @@ import com.mojang.blaze3d.platform.DepthTestFunction;
 //?}
 
 import net.minecraft.client.renderer.MultiBufferSource;
+//? if >=26.4 {
+/^import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.renderpearl.api.pipeline.BlendFunction;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import net.minecraft.client.renderer.BindGroupLayouts;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+^///?} else {
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.rendertype.LayeringTransform;
+//?}
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
@@ -53,7 +62,19 @@ final class NavRenderTypes {
 
     // 深度テストはRenderPipelineが持つ。標準のパイプラインから深度テストだけを外したものを作る
     // （深度を書かないのは元のdebug_quadsも同じ）
+    //? if >=26.4 {
+    /^// debugPrimitiveは深度設定を固定するため、非OITのQUADSと同じシェーダーとバインドを使う。
+    private static final RenderPipeline OCCLUDED_QUADS_PIPELINE = RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
+            .withBindGroupLayout(BindGroupLayouts.PROJECTION)
+            .withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
+            .withVertexShader("core/position_color")
+            .withFragmentShader("core/position_color")
+            .withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR)
+            .withPrimitiveTopology(PrimitiveTopology.QUADS)
+            .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+    ^///?} else {
     private static final RenderPipeline OCCLUDED_QUADS_PIPELINE = RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
+    //?}
             .withLocation(ResourceLocation.fromNamespaceAndPath(XaeroNav.MOD_ID, "pipeline/occluded_quads"))
             .withCull(false)
             //? if >=26.1 {
@@ -64,6 +85,10 @@ final class NavRenderTypes {
             .build();
 
     static final RenderType OCCLUDED_QUADS = RenderType.create("xaeronav_occluded_quads",
+            //? if >=26.4 {
+            /^RenderSetup.nonOitBuilder(OCCLUDED_QUADS_PIPELINE).sortOnUpload().createRenderSetup());
+    static final RenderType LINES = RenderTypes.lines();
+    ^///?} else {
             RenderSetup.builder(OCCLUDED_QUADS_PIPELINE).sortOnUpload().createRenderSetup());
     // 線はバニラ（RenderTypes.lines()）と違ってitem_entityではなくmainへ描く。Forgeは追加の描画パスを
     // Fabulous!の合成より後に置くので、item_entityへ描いても画面へ合成されない
@@ -71,6 +96,8 @@ final class NavRenderTypes {
             RenderSetup.builder(RenderPipelines.LINES)
                     .setLayeringTransform(LayeringTransform.VIEW_OFFSET_Z_LAYERING)
                     .createRenderSetup());
+
+    //?}
 
     /^* 深度テストはパイプラインが切るので、ここでは描くだけ。 ^/
     static void endOccludedBatch(MultiBufferSource.BufferSource bufferSource, RenderType type) {

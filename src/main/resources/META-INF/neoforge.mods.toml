@@ -10,7 +10,7 @@ displayName="${mod_name}"
 authors="${mod_authors}"
 displayURL="${mod_display_url}"
 description='''${mod_description}'''
-logoFile="xaeronav_icon.png"
+${icon_key}="xaeronav_icon.png"
 
 # Xaero連携だけを持つ専用config（required=false）。Xaero未導入・注入先が変わった場合は
 # この機能だけが無効になり、MOD本体はワールド内描画で動き続ける
@@ -19,14 +19,14 @@ config="${mod_id}-xaero.mixins.json"
 
 [[dependencies.${mod_id}]]
 modId="neoforge"
-type="required"
+${required_dependency}
 versionRange="${neoforge_version_range}"
 ordering="NONE"
 side="BOTH"
 
 [[dependencies.${mod_id}]]
 modId="minecraft"
-type="required"
+${required_dependency}
 versionRange="${minecraft_range_maven}"
 ordering="NONE"
 side="BOTH"
@@ -40,14 +40,14 @@ side="BOTH"
 # 黙って無効になるだけで、ユーザーには「地図に経路が出ない」としか見えない。
 [[dependencies.${mod_id}]]
 modId="xaeroworldmap"
-type="optional"
+${optional_dependency}
 versionRange="[${xaero_worldmap_min_version},)"
 ordering="AFTER"
 side="CLIENT"
 
 [[dependencies.${mod_id}]]
 modId="xaerominimap"
-type="optional"
+${optional_dependency}
 versionRange="[${xaero_minimap_min_version},)"
 ordering="AFTER"
 side="CLIENT"
@@ -55,7 +55,7 @@ side="CLIENT"
 # Dioramaの世界地図・ミニマップへの連携もオプション。下限は注入先を配布jarで確かめた版
 [[dependencies.${mod_id}]]
 modId="diorama"
-type="optional"
+${optional_dependency}
 versionRange="[${diorama_min_version},)"
 ordering="AFTER"
 side="CLIENT"

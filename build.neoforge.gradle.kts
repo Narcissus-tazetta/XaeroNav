@@ -213,6 +213,28 @@ tasks.matching { it.name == "runClient" }.configureEach {
     dependsOn(installXaeroMods, "prepareClientRun")
 }
 
+if (stonecutter.current.project == "26.3-neoforge") {
+    val root = rootProject.layout.projectDirectory.dir("neoforge-26.3")
+    val main = sourceSets["main"]
+    main.java.srcDir(root.dir("java"))
+    main.java.exclude("**/GuiMapMixin.java", "**/GuiMapKeyMixin.java", "**/GuiMapRightClickMixin.java")
+
+    // FMLがMOD本体より先にServiceLoaderで読むため、processorだけ独立したLIBRARYにする。
+    val processor = sourceSets.create("guiMapProcessor") {
+        java.setSrcDirs(listOf(root.dir("processor/java")))
+        resources.setSrcDirs(listOf(root.dir("processor/resources")))
+        compileClasspath = main.compileClasspath
+    }
+    val library = tasks.register<Jar>("guiMapProcessorJar") {
+        from(processor.output)
+        archiveFileName.set("xaeronav-guimap.jar")
+        destinationDirectory.set(layout.buildDirectory.dir("processor"))
+        manifest.attributes("FMLModType" to "LIBRARY", "Automatic-Module-Name" to "net.prason.xaeronav.guimap")
+    }
+    dependencies.add("jarJar", files(library))
+    installXaeroMods.configure { from(library) }
+}
+
 // CIの起動スモークテスト（mc-runtime-test）へ渡す一式。配布jarとXaeroを1箇所へ集める
 val stageRuntimeTestMods = tasks.register<Copy>("stageRuntimeTestMods") {
     from(xaeroRuntimeMods)
@@ -223,6 +245,9 @@ val stageRuntimeTestMods = tasks.register<Copy>("stageRuntimeTestMods") {
 tasks.named<ProcessResources>("processResources").configure {
     val replaceProperties = commonNodeResourceProperties(
         minecraftVersion, dep("xaero_worldmap_min"), dep("xaero_minimap_min"), mixinCompatibilityLevel, packFormat) + mapOf(
+        "icon_key" to if (stonecutter.eval(minecraftVersion, ">=26.3")) "iconFile" else "logoFile",
+        "required_dependency" to "type=\"required\"",
+        "optional_dependency" to "type=\"optional\"",
         "neoforge_loader_version_range" to dep("neoforge_loader_range"),
         "neoforge_version_range" to dep("neoforge_range"),
     ) + if (packFormat >= 65) {

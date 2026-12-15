@@ -135,7 +135,9 @@ public final class XaeroHookRuntimeProbe {
         InputConstants.Key probeKey = InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_G);
         try {
             mapping.setKey(probeKey);
-            //? if >=1.21.9 {
+            //? if >=26.4 {
+            /*boolean consumed = map.keyPressed(new KeyEvent(GLFW.GLFW_KEY_G, 0, 0, false));
+            *///?} else if >=1.21.9 {
             /*boolean consumed = map.keyPressed(new KeyEvent(GLFW.GLFW_KEY_G, 0, 0));
             *///?} else {
             boolean consumed = map.keyPressed(GLFW.GLFW_KEY_G, 0, 0);
