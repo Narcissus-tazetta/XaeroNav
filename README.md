@@ -357,7 +357,8 @@ Other markings:
 | `strictLimits` | `false` | Never loosen the limits on bridge length, time underwater, fall damage, risky jumps and carried blocks, even when there is no other way. `false` loosens them only when no route fits and shows the result with warnings; `true` shows no route and says no way exists within the limits |
 | `deepLookAheadEnabled` | `true` | Keep extending the route ahead as far as loaded chunks allow while walking |
 | `costToGoGuideEnabled` | `true` | Guide the detailed search with a cost-to-go estimate. This builds a navigation graph of the loaded area in the background and aims straight at the destination (uses spare CPU cores and up to about 270 MB, or about 150 MB when the Java heap limit is below 2.5 GB); until the graph is ready, the coarse route's estimate is used. `false` falls back to straight-line distance |
-| `routingMode` | `QUALITY` | Balance between CPU load and route precision while walking. `QUALITY` rebuilds the navigation graph every 8 blocks walked, `BALANCED` every 48 blocks (much less CPU, nearly the same routes), `LIGHT` every 96 blocks on a single thread (least CPU; small detours may increase slightly). The overall way and route reviews are the same in every mode. Also in the settings screen |
+| `routingMode` | `AUTO` | Balance between CPU load and route precision while walking. `AUTO` picks by the number of CPU threads: `QUALITY` with 5 or more, `BALANCED` with 3–4, `LIGHT` with 2 or fewer (the log and the settings tooltip say which). `QUALITY` rebuilds the navigation graph every 8 blocks walked, `BALANCED` every 48 blocks (much less CPU, nearly the same routes), `LIGHT` every 96 blocks on a single thread (least CPU; small detours may increase slightly). The overall way and route reviews are the same in every mode. Also in the settings screen |
+| `guideEdgeCache` | `AUTO` | Keep the edges that cross sections while the navigation graph's guide is rebuilt. `ON` cuts that work's CPU by about 7% and uses up to about 40 MB more memory; routes are exactly the same as `OFF`. `AUTO` turns it on when the Java heap limit is 2.5 GB or more. Also in the settings screen |
 | `maxBridgeRunBlocks` | `96` | How many consecutive blocks a bridge over open air can run before it's abandoned for a detour (`0` = unlimited) |
 | `maxLavaBridgeRunBlocks` | `30` | Same, but specifically for bridges over lava (`0` = unlimited) |
 | `maxVoidBridgeRunBlocks` | `96` | Same, but specifically for bridges over the bottomless void (`0` = unlimited; the default matches the 47-81 block gaps measured between End islands) |
@@ -423,7 +424,8 @@ neither are blocks with an inventory, and anything unrecognized is treated as no
   2.5 GB, and never more than your render distance. It ignores block changes it hasn't rebuilt yet;
   it is rebuilt as you walk and when a search stops making progress. Rebuilding keeps about half of
   your CPU cores busy for up to about 2 seconds every 8 blocks you walk (every 48 blocks with
-  `routingMode = BALANCED`, every 96 blocks on one core with `LIGHT`).
+  `routingMode = BALANCED`, every 96 blocks on one core with `LIGHT`; `AUTO` uses `BALANCED` or `LIGHT` on PCs
+  with 4 or fewer threads).
 - A Java heap below 2 GB is not supported. The game itself can run out of memory there.
 
 ### Bug reports and further reading

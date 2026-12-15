@@ -134,14 +134,14 @@ class NightConfigStoreTest {
 
 
     @Test
-    void unknownRoutingModeFallsBackToQuality(@TempDir Path dir) throws IOException {
+    void unknownRoutingModeFallsBackToAuto(@TempDir Path dir) throws IOException {
         Path file = dir.resolve("xaeronav-client.toml");
         Files.writeString(file, "[pathfinding]\nroutingMode = \"FASTEST\"\n", StandardCharsets.UTF_8);
         NightConfigStore store = new NightConfigStore(file);
         XaeroNavConfig config = new XaeroNavConfig(store.spec());
         store.build();
 
-        assertEquals(RoutingMode.QUALITY, config.routingMode());
+        assertEquals(RoutingMode.AUTO, config.routingMode());
     }
     @Test
     void flightClearanceToggleRestoresTheCustomValue(@TempDir Path dir) throws IOException {

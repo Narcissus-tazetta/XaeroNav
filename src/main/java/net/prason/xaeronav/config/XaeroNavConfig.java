@@ -61,6 +61,7 @@ public final class XaeroNavConfig {
     private final NavConfigSpec.BoolValue costToGoGuideEnabled;
     private final NavConfigSpec.BoolValue netherPrefetchEnabled;
     private final NavConfigSpec.EnumValue<RoutingMode> routingMode;
+    private final NavConfigSpec.EnumValue<GuideEdgeCache> guideEdgeCache;
     private final NavConfigSpec.BoolValue fallDamageToleranceEnabled;
     private final NavConfigSpec.BoolValue avoidRiskyJumps;
     private final NavConfigSpec.BoolValue strictLimits;
@@ -198,12 +199,20 @@ public final class XaeroNavConfig {
 
         routingMode = spec
                 .comment("経路探索の重さと質の釣り合い（costToGoGuideEnabledがtrueのときに効く）",
+                        "AUTO: 起動したPCのスレッド数で選ぶ。5以上ならQUALITY、3〜4ならBALANCED、2以下ならLIGHT",
                         "QUALITY: 8ブロック歩くごとに航法グラフを組み直す。最も正確",
                         "BALANCED: 48ブロックごと。組み直しのCPUが約6割減り、経路はほぼ同じ",
                         "LIGHT: 96ブロックごと・組み直しは1スレッド。CPUが約7割減り、細かい寄り道が少し増える",
                         "どれでも向かう方角を決める範囲と経路の見直しは同じなので、大きく引き直されることは増えない",
                         "途中で変えても今の経路は引き直さず、次の組み直しから効く")
-                .defineEnum("routingMode", RoutingMode.QUALITY);
+                .defineEnum("routingMode", RoutingMode.AUTO);
+
+        guideEdgeCache = spec
+                .comment("航法グラフのガイドを組み直すとき、区画をまたぐ辺を覚えておくか（costToGoGuideEnabledがtrueのときに効く）",
+                        "ON: 組み直しのCPUが約7%減る代わりに、メモリを最大約40MB多く使う。経路はOFFと全く同じ",
+                        "AUTO: Javaのヒープ上限が2.5GB以上（航法グラフを広い範囲で組めるとき）ならON、未満ならOFF",
+                        "途中で変えると次の組み直しから効く")
+                .defineEnum("guideEdgeCache", GuideEdgeCache.AUTO);
 
         maxBridgeRunBlocks = spec
                 .comment("空中に足場を置いて渡る橋を、何マス連続させたら諦めて迂回するか（0で無制限）",
@@ -432,6 +441,14 @@ public final class XaeroNavConfig {
 
     public void setRoutingMode(RoutingMode value) {
         routingMode.set(value);
+    }
+
+    public GuideEdgeCache guideEdgeCache() {
+        return guideEdgeCache.get();
+    }
+
+    public void setGuideEdgeCache(GuideEdgeCache value) {
+        guideEdgeCache.set(value);
     }
 
     public boolean jumpGapEnabled() {

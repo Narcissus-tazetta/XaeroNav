@@ -569,7 +569,7 @@ public final class ChunkView implements CellSource {
      * 航法グラフを組むスレッドが占有するビュー。{@link #forParallelSearch}と違って<b>セルを覚えない</b>。
      *
      * <p>グラフは窓全体（数千セクション）を舐めるので、覚えると1本のビューが数十万〜数百万件の表を抱え、
-     * 並列の手の数だけ膨らむ。移動生成は探索の側（{@code MemoCells}）が区間ごとにセルを覚えるので、ここで覚えても速くならない。
+     * 並列の手の数だけ膨らむ。移動生成の側（{@code SectionMoves.Reads}）がセクションの列ごとにセルを覚えるので、ここで覚えても速くならない。
      */
     public ChunkView forGraphBuild() {
         ItemStack[] copiedHotbar = new ItemStack[hotbar.length];

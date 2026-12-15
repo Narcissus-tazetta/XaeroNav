@@ -93,6 +93,34 @@ class WindowFieldTest {
     }
 
     @Test
+    void keepingCrossSectionEdgesGivesTheSameValues() {
+        FakeCells cells = world(true);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        NavGraph walking = built(cells, goal, 32, 32, 40);
+        NavGraph keeping = built(cells, goal, 32, 32, 40);
+        keeping.keepCrossEdges(true);
+        WindowField expected = walking.field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        // 覚えた分を次の組み立てで使い回す・手放して辿り直す、の両方を同じグラフで通す
+        WindowField kept = keeping.field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        WindowField keptAgain = keeping.field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        keeping.keepCrossEdges(false);
+        WindowField released = keeping.field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        assertNotNull(expected);
+        assertNotNull(kept);
+        assertNotNull(keptAgain);
+        assertNotNull(released);
+        for (int x = 0; x < 64; x += 3) {
+            for (int z = 0; z < 64; z += 3) {
+                double value = expected.estimate(x, FLOOR_Y + 1, z);
+                String at = "(" + x + ", " + z + ")";
+                assertEquals(value, kept.estimate(x, FLOOR_Y + 1, z), 0.0, at);
+                assertEquals(value, keptAgain.estimate(x, FLOOR_Y + 1, z), 0.0, at);
+                assertEquals(value, released.estimate(x, FLOOR_Y + 1, z), 0.0, at);
+            }
+        }
+    }
+
+    @Test
     void refusesToRetargetToAnotherColumn() {
         NavGraph graph = new NavGraph(new BlockPos(54, FLOOR_Y + 1, 50), 48, 96);
         assertThrows(IllegalArgumentException.class, () -> graph.retarget(new BlockPos(55, FLOOR_Y + 1, 50)));
