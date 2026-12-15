@@ -18,6 +18,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.prason.xaeronav.config.GuideEdgeCache;
 import net.prason.xaeronav.config.RoutingMode;
 import net.prason.xaeronav.config.XaeroNavConfig;
 import net.prason.xaeronav.pathfinding.astar.CostToGo;
@@ -77,6 +78,18 @@ final class NavGraphGuide {
     private static final long FAILURE_BACKOFF_MILLIS = 30_000L;
 
     /**
+     * 区画をまたぐ辺を覚えるか（{@link GuideEdgeCache}）。自動は窓224を使えるヒープかどうかで決める——
+     * 覚える分（最大約40MB）は窓224の最大約270MBに重なり、狭い窓に落とすほどのヒープには余裕が無い。
+     */
+    static boolean keepCrossEdges(GuideEdgeCache setting) {
+        return switch (setting) {
+            case AUTO -> !NavGraphWindow.narrowed();
+            case ON -> true;
+            case OFF -> false;
+        };
+    }
+
+    /**
      * 組んだ中心からこれだけ歩いたら組み直す。組み直しは帯の組み足し（0.02〜0.3秒）とガイド作り（0.5〜1.3秒）で、
      * 組んでいる間は次を始めないので、実際の遅れはこれに組み直しの間に歩く分が足される。
      *
@@ -89,10 +102,11 @@ final class NavGraphGuide {
      * 模型は組み直しを待ってから歩くので、組み直しの間に古いガイドで歩く遅れは入っていない。
      */
     private static int rebuildMoveBlocks(RoutingMode mode) {
-        return switch (mode) {
+        return switch (mode.resolved()) {
             case QUALITY -> 8;
             case BALANCED -> 48;
             case LIGHT -> 96;
+            case AUTO -> throw new AssertionError("resolved() never returns AUTO");
         };
     }
 
@@ -117,7 +131,7 @@ final class NavGraphGuide {
 
     /** 軽量モードは組み直しを1本で回し、描画と内蔵サーバーへ回すコアを最大にする。組み直しが遅れても古いガイドで探せる。 */
     private static int rebuildWorkers(RoutingMode mode) {
-        return mode == RoutingMode.LIGHT ? 1 : REBUILD_WORKERS;
+        return mode.resolved() == RoutingMode.LIGHT ? 1 : REBUILD_WORKERS;
     }
 
     /**
@@ -240,6 +254,11 @@ final class NavGraphGuide {
     private final Load load = new Load();
 
     NavGraphGuide() {
+        if (RoutingMode.AUTO.resolved() != RoutingMode.QUALITY) {
+            LOGGER.info("XaeroNav: this PC has {} threads, so the routing mode Auto uses {} (the nav graph is rebuilt "
+                            + "less often while you walk). Choose Quality in the settings to always use it",
+                    Runtime.getRuntime().availableProcessors(), RoutingMode.AUTO.resolved());
+        }
         if (NavGraphWindow.narrowed()) {
             LOGGER.info("XaeroNav: max heap {}MB is below {}MB, so the nav graph window is narrowed to {} blocks "
                             + "(routes get slightly worse). Allocate 3GB or more to Minecraft to use {} blocks",
@@ -282,7 +301,7 @@ final class NavGraphGuide {
         boolean floored = !level.dimensionType().hasCeiling() && level.dimension() != Level.END;
         Key key = new Key(level.dimension(), goal, options, canPlaceBlocks(player, options), window, minY, maxY,
                 floored, rides, far == null ? LearnedFar.Mode.NONE : far.learning());
-        RoutingMode mode = XaeroNavConfig.INSTANCE.routingMode();
+        RoutingMode mode = XaeroNavConfig.INSTANCE.routingMode().resolved();
         Built current = built;
         boolean usable = current != null && current.key().equals(key);
         boolean moved = !usable || Math.max(Math.abs(at.getX() - current.center().getX()),
@@ -579,6 +598,7 @@ final class NavGraphGuide {
         if (farMap != null && farMap.learns()) {
             seeds = learned.over(seeds);
         }
+        current.keepCrossEdges(keepCrossEdges(XaeroNavConfig.INSTANCE.guideEdgeCache()));
         LoadedArea loaded = LoadedArea.chunks(at.getX(), at.getZ(), window, view::chunkLoaded);
         int aheadRadius = window * AHEAD_RADIUS_SEVENTHS / 7;
         if (early != null && fresh) {

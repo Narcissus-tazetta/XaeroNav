@@ -21,6 +21,7 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.prason.xaeronav.client.NavGraphWindow;
+import net.prason.xaeronav.config.GuideEdgeCache;
 import net.prason.xaeronav.config.RoutingMode;
 import net.prason.xaeronav.config.XaeroNavConfig;
 import net.prason.xaeronav.sable.SableVehicles;
@@ -36,6 +37,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.prason.xaeronav.client.ClientCompat;
 import net.prason.xaeronav.client.TextCompat;
+import net.prason.xaeronav.config.GuideEdgeCache;
 import net.prason.xaeronav.config.RoutingMode;
 import net.prason.xaeronav.config.XaeroNavConfig;
 *///?}
@@ -117,6 +119,7 @@ public final class XaeroNavConfigScreen extends OptionsSubScreen {
      */
     public static void addAllOptions(XaeroNavConfig cfg, Consumer<OptionInstance<?>> addBig, boolean vehicleWidth) {
         addBig.accept(routingModeOption(cfg));
+        addBig.accept(guideEdgeCacheOption(cfg));
         addBig.accept(boolOptionWithTooltip("gui.xaeronav.config.digging_enabled",
                 "gui.xaeronav.config.digging_enabled.tooltip", cfg.diggingEnabled(), cfg::setDiggingEnabled));
         addBig.accept(boolOptionWithTooltip("gui.xaeronav.config.bridging_enabled",
@@ -183,7 +186,10 @@ public final class XaeroNavConfigScreen extends OptionsSubScreen {
 
     /** 押すたびに次のモードへ回る。ヒープ不足で窓を狭めているときは、その旨を補足に足す。 */
     private static OptionInstance<RoutingMode> routingModeOption(XaeroNavConfig cfg) {
-        MutableComponent tooltip = Component.translatable("gui.xaeronav.config.routing_mode.tooltip");
+        MutableComponent tooltip = Component.translatable("gui.xaeronav.config.routing_mode.tooltip")
+                .append("\n\n").append(Component.translatable("gui.xaeronav.config.routing_mode.auto_now",
+                        Runtime.getRuntime().availableProcessors(),
+                        Component.translatable(RoutingMode.AUTO.resolved().translationKey())));
         if (NavGraphWindow.narrowed()) {
             tooltip.append("\n\n").append(Component.translatable("gui.xaeronav.config.routing_mode.narrowed"));
         }
@@ -193,6 +199,18 @@ public final class XaeroNavConfigScreen extends OptionsSubScreen {
                 new OptionInstance.Enum<>(List.of(RoutingMode.values()),
                         Codec.STRING.xmap(RoutingMode::valueOf, RoutingMode::name)),
                 cfg.routingMode(), cfg::setRoutingMode);
+    }
+
+    /** 押すたびに自動→ON→OFFと回る。自動が今どちらに決まっているかを補足に足す。 */
+    private static OptionInstance<GuideEdgeCache> guideEdgeCacheOption(XaeroNavConfig cfg) {
+        MutableComponent tooltip = Component.translatable("gui.xaeronav.config.guide_edge_cache.tooltip")
+                .append("\n\n").append(Component.translatable(NavGraphWindow.narrowed()
+                        ? "gui.xaeronav.config.guide_edge_cache.auto_off" : "gui.xaeronav.config.guide_edge_cache.auto_on"));
+        return new OptionInstance<>("gui.xaeronav.config.guide_edge_cache", OptionInstance.cachedConstantTooltip(tooltip),
+                (caption, value) -> Component.translatable(value.translationKey()),
+                new OptionInstance.Enum<>(List.of(GuideEdgeCache.values()),
+                        Codec.STRING.xmap(GuideEdgeCache::valueOf, GuideEdgeCache::name)),
+                cfg.guideEdgeCache(), cfg::setGuideEdgeCache);
     }
 
     /**
@@ -231,6 +249,9 @@ public final class XaeroNavConfigScreen extends OptionsSubScreen {
         toggles.add(new Toggle(() -> TextCompat.translatable("gui.xaeronav.config.routing_mode").append(": ")
                 .append(TextCompat.translatable(cfg.routingMode().translationKey())),
                 () -> cfg.setRoutingMode(RoutingMode.values()[(cfg.routingMode().ordinal() + 1) % RoutingMode.values().length])));
+        toggles.add(new Toggle(() -> TextCompat.translatable("gui.xaeronav.config.guide_edge_cache").append(": ")
+                .append(TextCompat.translatable(cfg.guideEdgeCache().translationKey())),
+                () -> cfg.setGuideEdgeCache(GuideEdgeCache.values()[(cfg.guideEdgeCache().ordinal() + 1) % GuideEdgeCache.values().length])));
         add("gui.xaeronav.config.digging_enabled", cfg::diggingEnabled, cfg::setDiggingEnabled);
         add("gui.xaeronav.config.bridging_enabled", cfg::bridgingEnabled, cfg::setBridgingEnabled);
         add("gui.xaeronav.config.lava_bridging_enabled", cfg::lavaBridgingEnabled, cfg::setLavaBridgingEnabled);

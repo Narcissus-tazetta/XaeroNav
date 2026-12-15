@@ -321,6 +321,11 @@ public final class NavGraph {
     /** {@link #field}の組み立て用の配列。{@code field}は同期しているので1組でよい。 */
     private final WindowField.Buffers fieldBuffers = new WindowField.Buffers();
 
+    /** ガイドの組み立てで、セクションをまたぐ辺を覚えて2周目を写すだけにするか（{@link WindowField.Buffers#keepCrossEdges}）。 */
+    public synchronized void keepCrossEdges(boolean keep) {
+        fieldBuffers.keepCrossEdges(keep);
+    }
+
     MoveTable moves() {
         return moves;
     }

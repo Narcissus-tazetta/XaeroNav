@@ -12,6 +12,7 @@ import java.util.function.BooleanSupplier;
 
 import org.jspecify.annotations.Nullable;
 
+import it.unimi.dsi.fastutil.chars.CharArrayList;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -163,6 +164,45 @@ public final class WindowField implements CostToGo {
         private int[] position = new int[0];
         private char[] inMove = new char[0];
         private final BucketQueue queue = new BucketQueue();
+        private IntArrayList[] crossTargets = new IntArrayList[0];
+        private CharArrayList[] crossMoves = new CharArrayList[0];
+        private boolean keepCrossEdges;
+
+        /**
+         * 1周目が窓の中でセクションをまたいで入る辺を覚えて、2周目はそれを写すだけにするか。
+         * 覚えると再ガイドのCPUが約7%減るが、窓224で28〜42MB余分に持つ。やめるときは覚えた分を手放す。
+         */
+        void keepCrossEdges(boolean keep) {
+            keepCrossEdges = keep;
+            if (!keep) {
+                crossTargets = new IntArrayList[0];
+                crossMoves = new CharArrayList[0];
+            }
+        }
+
+        /**
+         * 1周目が小分けごとに覚える、窓の中でセクションをまたいで入る辺の行き先と移動。2周目はこれを写すだけで済み、
+         * 全部の辺をもう一度辿って行き先を引き直さなくてよい。覚えない設定なら{@code null}。
+         */
+        IntArrayList @Nullable [] crossTargets(int tasks) {
+            if (!keepCrossEdges) {
+                return null;
+            }
+            if (crossTargets.length < tasks) {
+                int had = crossTargets.length;
+                crossTargets = Arrays.copyOf(crossTargets, tasks);
+                crossMoves = Arrays.copyOf(crossMoves, tasks);
+                for (int i = had; i < tasks; i++) {
+                    crossTargets[i] = new IntArrayList();
+                    crossMoves[i] = new CharArrayList();
+                }
+            }
+            return crossTargets;
+        }
+
+        CharArrayList[] crossMoves() {
+            return crossMoves;
+        }
 
         int[] start(int size) {
             if (start.length < size) {
@@ -192,7 +232,11 @@ public final class WindowField implements CostToGo {
         }
 
         long bytes() {
-            return 4L * start.length + 4L * position.length + 2L * inMove.length + queue.bytes();
+            long cross = 0;
+            for (int i = 0; i < crossTargets.length; i++) {
+                cross += 4L * crossTargets[i].elements().length + 2L * crossMoves[i].elements().length;
+            }
+            return 4L * start.length + 4L * position.length + 2L * inMove.length + cross + queue.bytes();
         }
     }
 
@@ -357,8 +401,10 @@ public final class WindowField implements CostToGo {
         if (goalId >= 0) {
             distance[goalId] = 0.0;
         }
+        IntArrayList @Nullable [] crossTargets = buffers.crossTargets((index.slots() + SLOTS_PER_TASK - 1) / SLOTS_PER_TASK);
         Assembly assembly = new Assembly(index, moves, position, distance, buffers.start(n + 2), far, goal,
-                centerX, centerZ, radius, parallel.workers() > 1, new AtomicBoolean());
+                centerX, centerZ, radius, parallel.workers() > 1, new AtomicBoolean(), crossTargets,
+                crossTargets == null ? null : buffers.crossMoves());
 
         // 1周目: 窓の中でセクションをまたいで入る辺を行き先ごとに数え（start[行き先+2]）、窓から出る辺は種にする。
         // セクションの中で閉じる入る辺はセクションが覚えている（SectionEdges#inFirst）
@@ -398,10 +444,14 @@ public final class WindowField implements CostToGo {
      * @param start       1周目で行き先ごとの入る辺の数、2周目以降は行き先ごとの入る辺の始まり
      * @param concurrent  並べて回すか。並べるときだけ配列へ原子的に書く
      * @param goalEntered 目的地そのものへ入る辺が1本でもあったか
+     * @param crossTargets 1周目が小分けごとに覚える、セクションをまたいで入る辺の行き先（{@link Buffers#crossTargets}）。
+     *                     覚えないなら{@code null}で、2周目は辺を辿り直す
+     * @param crossMoves  その辺の移動
      */
     private record Assembly(Index index, MoveTable.View moves, int[] position, double[] distance, int[] start,
                             FarField far, BlockPos goal, int centerX, int centerZ, int radius, boolean concurrent,
-                            AtomicBoolean goalEntered) {
+                            AtomicBoolean goalEntered, IntArrayList @Nullable [] crossTargets,
+                            CharArrayList @Nullable [] crossMoves) {
 
         /**
          * 1周目。セクション{@code fromSlot..toSlot}について、窓の中でセクションをまたいで入る辺を行き先ごとに数え、
@@ -417,6 +467,14 @@ public final class WindowField implements CostToGo {
             int goalX = goal.getX();
             int goalY = goal.getY();
             int goalZ = goal.getZ();
+            IntArrayList targets = null;
+            CharArrayList crossing = null;
+            if (crossTargets != null && crossMoves != null) {
+                targets = crossTargets[fromSlot / SLOTS_PER_TASK];
+                crossing = crossMoves[fromSlot / SLOTS_PER_TASK];
+                targets.clear();
+                crossing.clear();
+            }
             for (int s = fromSlot; s < toSlot; s++) {
                 SectionEdges section = index.sections[s];
                 long key = index.keys[s];
@@ -455,6 +513,10 @@ public final class WindowField implements CostToGo {
                             } else {
                                 start[target + 2]++;
                             }
+                            if (targets != null) {
+                                targets.add(target);
+                                crossing.add((char) m);
+                            }
                         } else if (target == OUTSIDE) {
                             double value = far.at(baseX + tx, baseY + ty, baseZ + tz);
                             if (Double.isFinite(value)) {
@@ -469,6 +531,23 @@ public final class WindowField implements CostToGo {
 
         /** 2周目。セクション{@code fromSlot..toSlot}から出てセクションをまたぐ辺の移動を、行き先の入る辺の欄へ埋める。 */
         boolean fill(int fromSlot, int toSlot, char[] inMove) {
+            int[] start = this.start;
+            if (crossTargets == null || crossMoves == null) {
+                return fillByWalking(fromSlot, toSlot, inMove);
+            }
+            IntArrayList targetList = crossTargets[fromSlot / SLOTS_PER_TASK];
+            int[] targets = targetList.elements();
+            char[] crossing = crossMoves[fromSlot / SLOTS_PER_TASK].elements();
+            for (int k = 0, size = targetList.size(); k < size; k++) {
+                int target = targets[k];
+                int slot = concurrent ? (int) INTS.getAndAdd(start, target + 1, 1) : start[target + 1]++;
+                inMove[slot] = crossing[k];
+            }
+            return true;
+        }
+
+        /** 覚えていないときの2周目。辺を全部辿り直して行き先を引く。 */
+        private boolean fillByWalking(int fromSlot, int toSlot, char[] inMove) {
             Index index = this.index;
             MoveTable.View moves = this.moves;
             int[] position = this.position;
