@@ -3,6 +3,7 @@ package net.prason.xaeronav.pathfinding.navgraph;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -152,6 +153,40 @@ class WindowFieldTest {
         assertNotNull(descent);
         assertTrue(descent.reachedGoal());
         assertEquals(field.estimate(start.getX(), start.getY(), start.getZ()), descent.inside(), 1e-6);
+    }
+
+    @Test
+    void cuttingPastThePlayerKeepsTheValuesUpToTheCut() {
+        FakeCells cells = world(true);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        BlockPos player = new BlockPos(40, FLOOR_Y + 1, 50);
+        BlockPos behindTheWall = new BlockPos(10, FLOOR_Y + 1, 50);
+        WindowField full = built(cells, goal, 32, 32, 40).field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        double margin = 20.0;
+        WindowField cut = built(cells, goal, 32, 32, 40).field(32, 32, 40, FarField.UNKNOWN, player, margin,
+                () -> false);
+        assertNotNull(full);
+        assertNotNull(cut);
+        double limit = full.exact(player.getX(), player.getY(), player.getZ()) + margin;
+        int kept = 0;
+        for (int x = 0; x < 64; x++) {
+            for (int z = 0; z < 64; z++) {
+                double value = full.exact(x, FLOOR_Y + 1, z);
+                if (value <= limit) {
+                    assertEquals(value, cut.exact(x, FLOOR_Y + 1, z), 0.0, "(" + x + ", " + z + ")");
+                    kept++;
+                }
+            }
+        }
+        assertTrue(kept > 0);
+        // 壁の向こうは目的地から遠すぎるので確定していない。下限を確定値として返したり、そこから下ったりしない
+        assertTrue(full.exact(behindTheWall.getX(), behindTheWall.getY(), behindTheWall.getZ()) > limit);
+        assertTrue(Double.isNaN(cut.exact(behindTheWall.getX(), behindTheWall.getY(), behindTheWall.getZ())));
+        assertNull(cut.descend(behindTheWall.getX(), behindTheWall.getY(), behindTheWall.getZ()));
+        WindowField.Descent descent = cut.descend(player.getX(), player.getY(), player.getZ());
+        assertNotNull(descent);
+        assertTrue(descent.reachedGoal());
+        assertEquals(full.exact(player.getX(), player.getY(), player.getZ()), descent.inside(), 1e-6);
     }
 
     @Test
