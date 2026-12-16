@@ -1371,6 +1371,14 @@ public final class AStarPathfinder {
                 return 0.0;
             }
         }
+        if (arrivalHazard != null) {
+            int lx = x - hazardMinX;
+            int ly = y - hazardMinY;
+            int lz = z - hazardMinZ;
+            if ((lx | ly | lz) >= 0 && lx < HAZARD_SPAN && ly < HAZARD_SPAN && lz < HAZARD_SPAN) {
+                return windowHazard(x, y, z, lx, ly, lz) ? ActionCosts.EDGE_HAZARD_PENALTY_TICKS : 0.0;
+            }
+        }
         PathNode arrival = node(x, y, z, false);
         if (arrival.edgeHazard == 0) {
             arrival.edgeHazard = 1;
@@ -1382,6 +1390,58 @@ public final class AStarPathfinder {
             }
         }
         return arrival.edgeHazard == 2 ? ActionCosts.EDGE_HAZARD_PENALTY_TICKS : 0.0;
+    }
+
+    /** 着地点を覚える立方体の1辺。セクションとその周り1マス。 */
+    private static final int HAZARD_SPAN = SectionMoves.SIZE + 2;
+    /** 着地点の4方向の隣まで含めた立方体の1辺。 */
+    private static final int BESIDE_SPAN = HAZARD_SPAN + 2;
+
+    private int hazardMinX;
+    private int hazardMinY;
+    private int hazardMinZ;
+    /** 着地点ごとの割増の有無。0は未計算、1は無し、2は有り。{@link #hazardWindow}で用意する。 */
+    private byte @Nullable [] arrivalHazard;
+    /** 隣のセルごとの{@link #deadlyBeside}。0は未計算、1は安全、2は危険。 */
+    private byte @Nullable [] besideDeadly;
+
+    /**
+     * 着地点が{@code (minX, minY, minZ)}から{@link #HAZARD_SPAN}の立方体に入る辺の割増を、ノードを作らずに配列で覚える。
+     * セクションの閉包探索は辺を報告するたびに割増を引くので、着地点ごとのノードの作成と、隣り合う着地点で同じ隣を
+     * 読み直す{@link #deadlyBeside}を省ける。値は地形だけで決まるので、覚えなかったときと同じになる。
+     */
+    void hazardWindow(int minX, int minY, int minZ) {
+        hazardMinX = minX;
+        hazardMinY = minY;
+        hazardMinZ = minZ;
+        arrivalHazard = new byte[HAZARD_SPAN * HAZARD_SPAN * HAZARD_SPAN];
+        besideDeadly = new byte[BESIDE_SPAN * BESIDE_SPAN * BESIDE_SPAN];
+    }
+
+    private boolean windowHazard(int x, int y, int z, int lx, int ly, int lz) {
+        byte[] arrivals = arrivalHazard;
+        int at = (ly * HAZARD_SPAN + lx) * HAZARD_SPAN + lz;
+        byte hazard = arrivals[at];
+        if (hazard == 0) {
+            hazard = 1;
+            byte[] beside = besideDeadly;
+            for (int i = 0; i < CARDINAL_DX.length; i++) {
+                int dx = CARDINAL_DX[i];
+                int dz = CARDINAL_DZ[i];
+                int b = ((ly + 1) * BESIDE_SPAN + lx + 1 + dx) * BESIDE_SPAN + lz + 1 + dz;
+                byte deadly = beside[b];
+                if (deadly == 0) {
+                    deadly = deadlyBeside(x + dx, y, z + dz) ? (byte) 2 : (byte) 1;
+                    beside[b] = deadly;
+                }
+                if (deadly == 2) {
+                    hazard = 2;
+                    break;
+                }
+            }
+            arrivals[at] = hazard;
+        }
+        return hazard == 2;
     }
 
     /** 足の高さで{@code (x, y, z)}へずれたら死ぬか（溶岩に入る・奈落か致死落差を落ちる）。 */
