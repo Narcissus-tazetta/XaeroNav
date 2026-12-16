@@ -653,7 +653,8 @@ public final class WindowField implements CostToGo {
                 if (cancelled.getAsBoolean()) {
                     return false;
                 }
-                if (!concurrent || frontier.edges < PARALLEL_BUCKET_EDGES) {
+                // 小分け1つに収まるバケットは Parallel も1本で回すので、原子的な書き込みと集め直しの手間だけが残る
+                if (!concurrent || frontier.size <= NODES_PER_TASK || frontier.edges < PARALLEL_BUCKET_EDGES) {
                     relaxInOrder(frontier, cursor, queue, settled, inMove, base, width);
                 } else if (!relaxInParallel(frontier, cursor, queue, settled, inMove, base, width, parallel,
                         cancelled)) {
@@ -680,13 +681,13 @@ public final class WindowField implements CostToGo {
                 int lx = packed & 15;
                 int ly = packed >> 8 & 15;
                 int lz = packed >> 4 & 15;
+                int local = packed & 4095;
                 SectionEdges section = index.sections[slot];
                 int offset = index.offsets[slot];
                 int own = node - offset;
                 for (int k = section.inFirst(own), end = section.inEnd(own); k < end; k++) {
                     int move = section.inMove[k];
-                    int p = offset + section.nodeOf(lx - moves.dx[move] | lz - moves.dz[move] << 4
-                            | ly - moves.dy[move] << 8);
+                    int p = offset + section.nodeOf(local - moves.local[move]);
                     double candidate = d + moves.cost[move];
                     if (candidate < distance[p]) {
                         distance[p] = candidate;
@@ -734,13 +735,13 @@ public final class WindowField implements CostToGo {
                     int lx = packed & 15;
                     int ly = packed >> 8 & 15;
                     int lz = packed >> 4 & 15;
+                    int local = packed & 4095;
                     SectionEdges section = index.sections[slot];
                     int offset = index.offsets[slot];
                     int own = node - offset;
                     for (int k = section.inFirst(own), end = section.inEnd(own); k < end; k++) {
                         int move = section.inMove[k];
-                        int p = offset + section.nodeOf(lx - moves.dx[move] | lz - moves.dz[move] << 4
-                                | ly - moves.dy[move] << 8);
+                        int p = offset + section.nodeOf(local - moves.local[move]);
                         if (lower(distance, p, d + moves.cost[move])) {
                             lowered.add(p);
                         }
