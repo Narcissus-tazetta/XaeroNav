@@ -1252,7 +1252,13 @@ public final class AStarPathfinder {
      * そこを割ると非許容になる。速くなる側の得は{@link #stepCost}が水平移動でだけ表す。
      */
     double takeoffSpeedFactor(int x, int y, int z) {
-        double speedFactor = CellData.speedFactor(view.cell(x, y, z));
+        // 1回の展開で移動の種類・向きごとに同じ移動元を引き直すので、直前の1か所だけ覚える。
+        // 値は地形（view）だけで決まり、viewは探索中に変わらない
+        if (takeoffKnown && x == takeoffX && y == takeoffY && z == takeoffZ) {
+            return takeoffFactor;
+        }
+        long standing = view.cell(x, y, z);
+        double speedFactor = CellData.speedFactor(standing);
         if (speedFactor == 1.0) {
             speedFactor = CellData.speedFactor(view.cell(x, y - 1, z));
         }
@@ -1260,11 +1266,45 @@ public final class AStarPathfinder {
         // ツタ・梯子を掴んだ地点から離れる一歩は、ジャンプ系の移動が呼び出し元で禁止済み（onGround()が
         // falseで踏み切れない）なので、ここへ来るのはaddDescend・addDiagonalDescend・addFallだけ。
         // それらは疾走前提の値段のままだと実際より速く見積もる——ActionCosts#CLIMBABLE_TAKEOFF_SPEED_FACTOR参照
-        if (CellData.climbable(view.cell(x, y, z))) {
+        if (CellData.climbable(standing)) {
             speedFactor = Math.min(speedFactor, ActionCosts.CLIMBABLE_TAKEOFF_SPEED_FACTOR);
         }
+        takeoffKnown = true;
+        takeoffX = x;
+        takeoffY = y;
+        takeoffZ = z;
+        takeoffFactor = speedFactor;
         return speedFactor;
     }
+
+    private boolean takeoffKnown;
+    private int takeoffX;
+    private int takeoffY;
+    private int takeoffZ;
+    private double takeoffFactor;
+
+    /**
+     * 踏み切り地点{@code (x, y, z)}の頭上1マス（{@code y+2}）の破壊コスト。昇る移動は向きごとに同じ列を見るので、
+     * 直前の1か所だけ覚える。{@link #columnCost}は地形（view）だけで決まる。
+     */
+    double takeoffClearanceCost(int x, int y, int z) {
+        if (clearanceKnown && x == clearanceX && y == clearanceY && z == clearanceZ) {
+            return clearanceCost;
+        }
+        double cost = columnCost(x, y + 2, y + 2, z, null);
+        clearanceKnown = true;
+        clearanceX = x;
+        clearanceY = y;
+        clearanceZ = z;
+        clearanceCost = cost;
+        return cost;
+    }
+
+    private boolean clearanceKnown;
+    private int clearanceX;
+    private int clearanceY;
+    private int clearanceZ;
+    private double clearanceCost;
 
     /**
      * この探索が、落下ダメージの許容量を理由に着地を捨てたか。捨てていない場合、許容量を緩めて
@@ -1511,8 +1551,11 @@ public final class AStarPathfinder {
      * なら水が流れ込んでいるので、到着時の判定（{@code submergedTicks}）も見る。
      */
     double submerged(PathNode from, double digCost) {
+        if (digCost <= 0.0) {
+            return digCost;
+        }
         boolean eyeInWater = CellData.water(view.cell(from.x, from.y + 1, from.z)) || from.submergedTicks > 0.0;
-        if (digCost <= 0.0 || !eyeInWater) {
+        if (!eyeInWater) {
             return digCost;
         }
         // Player#getDigSpeedの !onGround() の分岐

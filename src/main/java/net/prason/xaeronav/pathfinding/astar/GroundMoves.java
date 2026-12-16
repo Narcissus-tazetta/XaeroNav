@@ -86,7 +86,7 @@ final class GroundMoves {
         }
         // 踏み切り地点の頭上。塞がっていればそのままではジャンプできないが、洞窟では天井を1マス
         // 崩して上がるのが普通の手段なので、掘れるなら掘るという選択肢として残す
-        double clearanceCost = owner.columnCost(from.x, from.y + 2, from.y + 2, from.z, null);
+        double clearanceCost = owner.takeoffClearanceCost(from.x, from.y, from.z);
         if (Double.isInfinite(clearanceCost)) {
             return;
         }
