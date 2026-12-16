@@ -87,7 +87,7 @@ public final class SectionMoves {
         // 重み0の素のDijkstraとして回す。上限は置かない——展開はセクションの殻に閉じている
         AStarPathfinder closure = new AStarPathfinder(reads, new SearchLimits(Integer.MAX_VALUE, Long.MAX_VALUE / 4, 0.0));
         closure.expandFilter((x, y, z) -> Math.floorDiv(x, SIZE) == sectionX && Math.floorDiv(y, SIZE) == sectionY
-                && Math.floorDiv(z, SIZE) == sectionZ && mask.contains(x, y, z));
+                && Math.floorDiv(z, SIZE) == sectionZ && mask.contains(x, y, z), true);
         closure.edgeSink((fx, fy, fz, fromBoating, tx, ty, tz, toBoating, edgeCost, kind) -> {
             // 水中の割増は探索が到達経路の息の勘定から決める。辺の値段としては「着いた先で頭が水に浸かっていて、
             // 真上へ1マス浮上するのでない」ときに掛かると見なす（AStarPathfinder#relaxと同じ免除）

@@ -162,7 +162,7 @@ class SectionWindowBenchTest {
             int bit = y - minY;
             long[] allowed = shell[(x & 15) + (z & 15) * 16];
             return bit >= 0 && bit < allowed.length * 64 && (allowed[bit >> 6] >> bit & 1) != 0;
-        });
+        }, false);
         closure.edgeSink((fx, fy, fz, fb, tx, ty, tz, tb, edgeCost, kind) -> {
             from.add(BlockPos.asLong(fx, fy, fz));
             to.add(BlockPos.asLong(tx, ty, tz));

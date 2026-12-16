@@ -90,7 +90,7 @@ final class ClosureGraph {
         graph.source = view;
         AStarPathfinder closure = new AStarPathfinder(view, new SearchLimits(Integer.MAX_VALUE, 3_600_000L, 0.0));
         if (naturalOnly) {
-            closure.expandFilter((x, y, z) -> classify(view, x, y, z) == NATURAL);
+            closure.expandFilter((x, y, z) -> classify(view, x, y, z) == NATURAL, false);
         }
         closure.edgeSink((fx, fy, fz, fb, tx, ty, tz, tb, edgeCost, kind) -> {
             int a = graph.id(fb, fx, fy, fz);

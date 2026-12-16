@@ -142,9 +142,17 @@ public final class AStarPathfinder {
 
     private @Nullable ExpandFilter expandFilter;
 
-    void expandFilter(@Nullable ExpandFilter filter) {
+    void expandFilter(@Nullable ExpandFilter filter, boolean seedsCoverFilter) {
         this.expandFilter = filter;
+        this.seedsCoverFilter = seedsCoverFilter;
     }
+
+    /**
+     * {@link #exhaust}の種が、{@link #expandFilter}を通る歩きの状態のセルを全部含むか。含むなら、辺を報告した後の緩和は
+     * 乗った状態で展開できる先へのものしか要らない——歩きで展開できる先は値段0の種で下がらず、展開できない先は
+     * 開いても展開されない。
+     */
+    private boolean seedsCoverFilter;
 
     private @Nullable WindowEdge windowEdge;
 
@@ -1397,6 +1405,9 @@ public final class AStarPathfinder {
         edgeCost = escalatorCost;
         if (edgeSink != null) {
             edgeSink.edge(from.x, from.y, from.z, from.boating, x, y, z, boating, edgeCost, kind);
+        }
+        if (seedsCoverFilter && (!boating && !mounted || !expandFilter.expandable(x, y, z))) {
+            return;
         }
         // 息の勘定より先に「そもそも安くならない候補」を捨てる。割増（SUBMERGED_TRAVEL_PENALTY）は
         // 1倍を下回らないので、割増前のコストで改善できないなら割増後も改善できない。
