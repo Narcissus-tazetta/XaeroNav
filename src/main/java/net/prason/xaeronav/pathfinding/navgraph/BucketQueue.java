@@ -7,37 +7,44 @@ import java.util.Arrays;
  *
  * <p>幅を辺の値段の最小値以下にすれば、あるバケットから緩和した先は必ず後ろのバケットへ積まれるので、
  * バケットを前から空にしていくだけでDijkstraの確定順になる。二分ヒープより1回の出し入れが軽い。
+ *
+ * <p>バケットは{@link #BLOCK}個ずつの塊を前の塊へつないだスタックで持つ。要素ごとにつなぐより、積むのも出すのも
+ * 続いた所への読み書きで済む。
  */
 final class BucketQueue {
 
-    /** バケットごとの先頭の要素。空なら-1。 */
+    private static final int BLOCK = 32;
+
+    /** バケットごとの、積んでいる途中の塊。空なら-1。 */
     private int[] head = new int[0];
-    private int[] value = new int[1 << 12];
-    private int[] next = new int[1 << 12];
-    /** 一度でも使った枠の数。 */
-    private int size;
-    /**
-     * 出し終えた枠をつないだ先頭。空なら-1。窓の逆Dijkstraは積む回数がノードの1.0〜1.5倍あるが、同時に積まれているのは
-     * その一部なので、出した枠を使い回せば配列は小さくて済む。
-     */
+    private int[] items = new int[BLOCK * 128];
+    /** 塊ごとの、積んである数。 */
+    private int[] count = new int[128];
+    /** 塊ごとの、同じバケットの1つ前の塊（空いた塊では次の空いた塊）。無ければ-1。 */
+    private int[] previous = new int[128];
+    /** 一度でも使った塊の数。 */
+    private int blocks;
+    /** 空いた塊をつないだ先頭。空なら-1。 */
     private int free = -1;
     /** {@link #head}のうち使っている範囲。 */
     private int buckets;
 
     /**
-     * @param items 同時に積まれている数の見込み。足りなければ1.25倍ずつ伸ばす
+     * @param items 同時に積まれている数の見込み。足りなければ伸ばす
      */
     void clear(int bucketCount, int items) {
-        if (value.length < items) {
-            value = new int[items];
-            next = new int[items];
+        int wanted = (items + BLOCK - 1) / BLOCK;
+        if (count.length < wanted) {
+            this.items = new int[wanted * BLOCK];
+            count = new int[wanted];
+            previous = new int[wanted];
         }
         if (head.length < bucketCount) {
             head = new int[bucketCount + bucketCount / 4];
         }
         Arrays.fill(head, 0, Math.max(buckets, bucketCount), -1);
         buckets = bucketCount;
-        size = 0;
+        blocks = 0;
         free = -1;
     }
 
@@ -49,31 +56,41 @@ final class BucketQueue {
             Arrays.fill(head, buckets, bucket + 1, -1);
             buckets = bucket + 1;
         }
-        int entry = free;
-        if (entry >= 0) {
-            free = next[entry];
-        } else {
-            if (size == value.length) {
-                value = Arrays.copyOf(value, size + size / 4);
-                next = Arrays.copyOf(next, size + size / 4);
+        int block = head[bucket];
+        if (block < 0 || count[block] == BLOCK) {
+            int fresh = free;
+            if (fresh >= 0) {
+                free = previous[fresh];
+            } else {
+                if (blocks == count.length) {
+                    int grown = blocks + blocks / 4 + 1;
+                    items = Arrays.copyOf(items, grown * BLOCK);
+                    count = Arrays.copyOf(count, grown);
+                    previous = Arrays.copyOf(previous, grown);
+                }
+                fresh = blocks++;
             }
-            entry = size++;
+            previous[fresh] = block;
+            count[fresh] = 0;
+            head[bucket] = fresh;
+            block = fresh;
         }
-        value[entry] = item;
-        next[entry] = head[bucket];
-        head[bucket] = entry;
+        items[block * BLOCK + count[block]++] = item;
     }
 
     /** @return バケットが空なら-1 */
     int pop(int bucket) {
-        int entry = head[bucket];
-        if (entry < 0) {
+        int block = head[bucket];
+        if (block < 0) {
             return -1;
         }
-        head[bucket] = next[entry];
-        next[entry] = free;
-        free = entry;
-        return value[entry];
+        int item = items[block * BLOCK + --count[block]];
+        if (count[block] == 0) {
+            head[bucket] = previous[block];
+            previous[block] = free;
+            free = block;
+        }
+        return item;
     }
 
     /** @return {@code from}以降で最初の空でないバケット。無ければ-1 */
@@ -87,6 +104,6 @@ final class BucketQueue {
     }
 
     long bytes() {
-        return 4L * head.length + 8L * value.length;
+        return 4L * head.length + 4L * items.length + 8L * count.length;
     }
 }
