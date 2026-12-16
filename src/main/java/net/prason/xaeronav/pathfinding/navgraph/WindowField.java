@@ -481,18 +481,31 @@ public final class WindowField implements CostToGo {
                 int baseX = BlockPos.getX(key) * SectionMoves.SIZE;
                 int baseY = BlockPos.getY(key) * SectionMoves.SIZE;
                 int baseZ = BlockPos.getZ(key) * SectionMoves.SIZE;
-                for (int i = 0; i < section.nodes; i++) {
+                if (touchesSeedBand(baseX, baseZ, centerX, centerZ, radius)) {
+                    for (int i = 0; i < section.nodes; i++) {
+                        int from = index.offsets[s] + i;
+                        int local = position[from];
+                        int lx = local & 15;
+                        int ly = local >> 8 & 15;
+                        int lz = local >> 4 & 15;
+                        if (inSeedBand(baseX + lx, baseZ + lz, centerX, centerZ, radius)) {
+                            double value = far.at(baseX + lx, baseY + ly, baseZ + lz);
+                            if (Double.isFinite(value)) {
+                                distance[from] = Math.min(distance[from], value);
+                            }
+                        }
+                    }
+                }
+                // 中で閉じる辺が見るのは目的地だけなので、目的地が無いセクションは外へ出る辺を持つノードだけ辿る
+                boolean goalHere = goalX - baseX >>> 4 == 0 && goalY - baseY >>> 4 == 0 && goalZ - baseZ >>> 4 == 0;
+                char[] cross = section.crossNodes;
+                for (int k = 0, walk = goalHere ? section.nodes : cross.length; k < walk; k++) {
+                    int i = goalHere ? k : cross[k];
                     int from = index.offsets[s] + i;
                     int local = position[from];
                     int lx = local & 15;
                     int ly = local >> 8 & 15;
                     int lz = local >> 4 & 15;
-                    if (inSeedBand(baseX + lx, baseZ + lz, centerX, centerZ, radius)) {
-                        double value = far.at(baseX + lx, baseY + ly, baseZ + lz);
-                        if (Double.isFinite(value)) {
-                            distance[from] = Math.min(distance[from], value);
-                        }
-                    }
                     for (int e = section.first(i), end = section.end(i); e < end; e++) {
                         int m = section.move[e];
                         int tx = lx + moves.dx[m];
@@ -554,7 +567,7 @@ public final class WindowField implements CostToGo {
             int[] start = this.start;
             for (int s = fromSlot; s < toSlot; s++) {
                 SectionEdges section = index.sections[s];
-                for (int i = 0; i < section.nodes; i++) {
+                for (int i : section.crossNodes) {
                     int local = position[index.offsets[s] + i];
                     for (int e = section.first(i), end = section.end(i); e < end; e++) {
                         int move = section.move[e];
@@ -1104,6 +1117,14 @@ public final class WindowField implements CostToGo {
     /** 窓の縁から{@link #EDGE_SEED_BAND}の帯の中か。ここの点には外の値を直接置く。 */
     private static boolean inSeedBand(int x, int z, int centerX, int centerZ, int radius) {
         return Math.abs(x - centerX) > radius - EDGE_SEED_BAND || Math.abs(z - centerZ) > radius - EDGE_SEED_BAND;
+    }
+
+    /** 角が{@code (baseX, baseZ)}のセクションの列に{@link #inSeedBand}のものがあるか。 */
+    private static boolean touchesSeedBand(int baseX, int baseZ, int centerX, int centerZ, int radius) {
+        int far = radius - EDGE_SEED_BAND;
+        int last = SectionMoves.SIZE - 1;
+        return Math.max(Math.abs(baseX - centerX), Math.abs(baseX + last - centerX)) > far
+                || Math.max(Math.abs(baseZ - centerZ), Math.abs(baseZ + last - centerZ)) > far;
     }
 
     /**
