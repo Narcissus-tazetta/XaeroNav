@@ -1230,10 +1230,11 @@ public final class AStarPathfinder {
      * 水中の途中の高さにボートは浮かないので、この判定が船の高さそのものになる。
      */
     boolean isBoatSurface(int x, int y, int z) {
-        long here = view.cell(x, y, z);
+        if (!CellData.water(view.cell(x, y, z))) {
+            return false;
+        }
         long above = view.cell(x, y + 1, z);
-        return CellData.water(here) && !CellData.water(above)
-                && CellData.occupiableWithoutDigging(above);
+        return !CellData.water(above) && CellData.occupiableWithoutDigging(above);
     }
 
     /** 立った姿勢が占める2セルを、掘らずにそのまま通り抜けられるか。 */
