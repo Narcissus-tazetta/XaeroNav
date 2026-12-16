@@ -70,6 +70,8 @@ public final class WindowField implements CostToGo {
 
     /** 並べて数える小分けの大きさ（セクション数）。 */
     private static final int SLOTS_PER_TASK = 32;
+    /** 色分けして回すときの小分け（列の数）。ネザーの列は8セクションなので、{@link #SLOTS_PER_TASK}と同じくらいになる。 */
+    private static final int COLUMNS_PER_TASK = 4;
 
     private static final VarHandle INTS = MethodHandles.arrayElementVarHandle(int[].class);
     private static final VarHandle DOUBLES = MethodHandles.arrayElementVarHandle(double[].class);
@@ -268,16 +270,62 @@ public final class WindowField implements CostToGo {
         final int lowSectionY;
         /** セクションの中で閉じる辺の本数（{@link SectionEdges#inSize}の和）。 */
         final int insideEdges;
+        /**
+         * 列（同じx, zのセクションの連なり）の始まりと終わりのslotを、色（x, zを3で割った余り）の順に並べたもの。
+         * 辺の行き先は隣のセクションまでなので、同じ色の列はどれも行き先のセクションを共有しない。
+         */
+        final int[] columnFrom;
+        final int[] columnTo;
+        /** 色{@code c}の列は{@code colorStart[c]..colorStart[c+1]}。 */
+        final int[] colorStart;
 
         Index(long[] keys, SectionEdges[] sections, Long2IntOpenHashMap slotOf, int[] offsets, int[] neighbor,
               int lowSectionY, int insideEdges) {
             this.keys = keys;
+            int columns = 0;
+            for (int s = 0; s < keys.length; s++) {
+                if (s == 0 || !sameColumn(keys[s - 1], keys[s])) {
+                    columns++;
+                }
+            }
+            this.columnFrom = new int[columns];
+            this.columnTo = new int[columns];
+            this.colorStart = new int[COLORS + 1];
+            for (int s = 0; s < keys.length; s++) {
+                if (s == 0 || !sameColumn(keys[s - 1], keys[s])) {
+                    colorStart[color(keys[s]) + 1]++;
+                }
+            }
+            for (int c = 0; c < COLORS; c++) {
+                colorStart[c + 1] += colorStart[c];
+            }
+            int[] fill = Arrays.copyOf(colorStart, COLORS);
+            for (int s = 0; s < keys.length; ) {
+                int end = s + 1;
+                while (end < keys.length && sameColumn(keys[s], keys[end])) {
+                    end++;
+                }
+                int k = fill[color(keys[s])]++;
+                columnFrom[k] = s;
+                columnTo[k] = end;
+                s = end;
+            }
             this.sections = sections;
             this.slotOf = slotOf;
             this.offsets = offsets;
             this.neighbor = neighbor;
             this.lowSectionY = lowSectionY;
             this.insideEdges = insideEdges;
+        }
+
+        static final int COLORS = 9;
+
+        private static boolean sameColumn(long a, long b) {
+            return BlockPos.getX(a) == BlockPos.getX(b) && BlockPos.getZ(a) == BlockPos.getZ(b);
+        }
+
+        private static int color(long key) {
+            return Math.floorMod(BlockPos.getX(key), 3) * 3 + Math.floorMod(BlockPos.getZ(key), 3);
         }
 
         /** 窓の中の、組み終えたセクションに番号を振る。 */
@@ -418,7 +466,11 @@ public final class WindowField implements CostToGo {
 
         // 1周目: 窓の中でセクションをまたいで入る辺を行き先ごとに数え（start[行き先+2]）、窓から出る辺は種にする。
         // セクションの中で閉じる入る辺はセクションが覚えている（SectionEdges#inFirst）
-        if (!parallel.forEach(index.slots(), SLOTS_PER_TASK, cancelled, assembly::count)) {
+        // 辺を覚えないなら、行き先を共有しない列ごとに色を分けて回し、原子的に足さずに済ませる（覚える版は小分けごとの
+        // 置き場がslotの並びに結びついているので従来どおり）
+        boolean colored = parallel.workers() > 1 && crossTargets == null && withinNeighbors(moves);
+        if (colored ? !forEachColor(index, parallel, cancelled, (from, to) -> assembly.count(from, to, false))
+                : !parallel.forEach(index.slots(), SLOTS_PER_TASK, cancelled, assembly::count)) {
             return null;
         }
         long countedAt = MonotonicTime.millis();
@@ -430,7 +482,8 @@ public final class WindowField implements CostToGo {
         char[] inMove = buffers.inMove(m);
         // 2周目: 行き先ごとに、セクションをまたいで入ってくる辺の移動を埋める。出発点は行き先から移動を引き戻せば分かる。
         // 並べると入る辺の並び順は変わるが、距離は変わらない
-        if (!parallel.forEach(index.slots(), SLOTS_PER_TASK, cancelled, (from, to) -> assembly.fill(from, to, inMove))) {
+        if (colored ? !forEachColor(index, parallel, cancelled, (from, to) -> assembly.fillByWalking(from, to, inMove, false))
+                : !parallel.forEach(index.slots(), SLOTS_PER_TASK, cancelled, (from, to) -> assembly.fill(from, to, inMove))) {
             return null;
         }
         long filledAt = MonotonicTime.millis();
@@ -457,6 +510,36 @@ public final class WindowField implements CostToGo {
         long[] phaseMillis = {indexed - began, countedAt - indexed, filledAt - countedAt, finished - filledAt};
         return new WindowField(goal, far, index, moves, distance, m + index.insideEdges, finished - began, phaseMillis,
                 goalInWindow && !assembly.goalEntered().get(), centerX, centerZ, radius, rides, cutFloor);
+    }
+
+    /** どの移動も水平に隣のセクションまでしか届かないか。届かない移動があると、同じ色の列が行き先を共有しうる。 */
+    private static boolean withinNeighbors(MoveTable.View moves) {
+        // 振っていない欄は0なので、配列ごと見てよい
+        for (int i = 0; i < moves.dx.length; i++) {
+            if (Math.abs(moves.dx[i]) > SectionMoves.SIZE || Math.abs(moves.dz[i]) > SectionMoves.SIZE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 色ごとに、その色の列を並べて回す。色の間で待ち合わせるので、別の色の列とは同時に走らない。 */
+    private static boolean forEachColor(Index index, Parallel parallel, BooleanSupplier cancelled,
+                                        Parallel.Range slots) {
+        for (int c = 0; c < Index.COLORS; c++) {
+            int first = index.colorStart[c];
+            if (!parallel.forEach(index.colorStart[c + 1] - first, COLUMNS_PER_TASK, cancelled, (from, to) -> {
+                for (int k = first + from; k < first + to; k++) {
+                    if (!slots.run(index.columnFrom[k], index.columnTo[k])) {
+                        return false;
+                    }
+                }
+                return true;
+            })) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** {@code at}に一番近い（{@link #NEAREST_REACH}以内、マンハッタン距離で）ノード。無ければ-1。 */
@@ -501,6 +584,11 @@ public final class WindowField implements CostToGo {
          * 並べたときに原子的に足す。
          */
         boolean count(int fromSlot, int toSlot) {
+            return count(fromSlot, toSlot, concurrent);
+        }
+
+        /** @param atomic 行き先の数を原子的に足すか。同じ行き先へ同時に書く小分けが無いなら要らない */
+        boolean count(int fromSlot, int toSlot, boolean atomic) {
             Index index = this.index;
             MoveTable.View moves = this.moves;
             int[] position = this.position;
@@ -563,7 +651,7 @@ public final class WindowField implements CostToGo {
                         }
                         int target = index.resolve(s, tx, ty, tz);
                         if (target >= 0) {
-                            if (concurrent) {
+                            if (atomic) {
                                 INTS.getAndAdd(start, target + 2, 1);
                             } else {
                                 start[target + 2]++;
@@ -588,7 +676,7 @@ public final class WindowField implements CostToGo {
         boolean fill(int fromSlot, int toSlot, char[] inMove) {
             int[] start = this.start;
             if (crossTargets == null || crossMoves == null) {
-                return fillByWalking(fromSlot, toSlot, inMove);
+                return fillByWalking(fromSlot, toSlot, inMove, concurrent);
             }
             IntArrayList targetList = crossTargets[fromSlot / SLOTS_PER_TASK];
             int[] targets = targetList.elements();
@@ -602,7 +690,7 @@ public final class WindowField implements CostToGo {
         }
 
         /** 覚えていないときの2周目。辺を全部辿り直して行き先を引く。 */
-        private boolean fillByWalking(int fromSlot, int toSlot, char[] inMove) {
+        boolean fillByWalking(int fromSlot, int toSlot, char[] inMove, boolean atomic) {
             Index index = this.index;
             MoveTable.View moves = this.moves;
             int[] position = this.position;
@@ -621,7 +709,7 @@ public final class WindowField implements CostToGo {
                         }
                         int target = index.resolve(s, tx, ty, tz);
                         if (target >= 0) {
-                            int slot = concurrent ? (int) INTS.getAndAdd(start, target + 1, 1) : start[target + 1]++;
+                            int slot = atomic ? (int) INTS.getAndAdd(start, target + 1, 1) : start[target + 1]++;
                             inMove[slot] = (char) move;
                         }
                     }
