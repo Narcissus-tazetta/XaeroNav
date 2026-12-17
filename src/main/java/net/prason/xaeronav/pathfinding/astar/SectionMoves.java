@@ -76,9 +76,11 @@ public final class SectionMoves {
         int minX = sectionX * SIZE;
         int minY = sectionY * SIZE;
         int minZ = sectionZ * SIZE;
-        for (int y = minY; y < minY + SIZE; y++) {
-            for (int x = minX; x < minX + SIZE; x++) {
-                for (int z = minZ; z < minZ + SIZE; z++) {
+        // 種はこの順にそのまま展開される（AStarPathfinder#exhaust）。縦1列ずつ並べると、隣り合う種が足元・頭・落下の
+        // 同じ列を読むので、セルと体の費用の記憶がよく当たる（高さを外側に回すと初回構築が1割近く遅い）
+        for (int x = minX; x < minX + SIZE; x++) {
+            for (int z = minZ; z < minZ + SIZE; z++) {
+                for (int y = minY; y < minY + SIZE; y++) {
                     if (mask.contains(x, y, z)) {
                         seeds.add(BlockPos.asLong(x, y, z));
                     }
