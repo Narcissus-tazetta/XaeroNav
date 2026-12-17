@@ -24,20 +24,27 @@ final class MoveTable {
         final short[] dy;
         final byte[] dz;
         final float[] cost;
+        /**
+         * セクション内の座標（{@code x | z << 4 | y << 8}）で見た移動の差。両端が同じセクションに収まる辺なら、
+         * 行き先の座標からこれを引くだけで出どころの座標になる（各軸が0〜15に収まるので桁が繰り上がらない）。
+         */
+        final int[] local;
         /** 振った番号の値段の最小値。まだ1つも無ければ{@link Float#MAX_VALUE}。 */
         final float minCost;
 
-        private View(byte[] dx, short[] dy, byte[] dz, float[] cost, float minCost) {
+        private View(byte[] dx, short[] dy, byte[] dz, float[] cost, int[] local, float minCost) {
             this.dx = dx;
             this.dy = dy;
             this.dz = dz;
             this.cost = cost;
+            this.local = local;
             this.minCost = minCost;
         }
     }
 
     private final Long2IntOpenHashMap index = new Long2IntOpenHashMap();
-    private volatile View view = new View(new byte[64], new short[64], new byte[64], new float[64], Float.MAX_VALUE);
+    private volatile View view = new View(new byte[64], new short[64], new byte[64], new float[64], new int[64],
+            Float.MAX_VALUE);
     private int size;
 
     MoveTable() {
@@ -65,6 +72,7 @@ final class MoveTable {
         short[] dy = current.dy;
         byte[] dz = current.dz;
         float[] cost = current.cost;
+        int[] local = current.local;
         float minCost = current.minCost;
         for (int i = 0; i < count; i++) {
             long key = (long) offsets[i] << 32 | Float.floatToIntBits(costs[i]) & 0xFFFFFFFFL;
@@ -79,18 +87,20 @@ final class MoveTable {
                     dy = Arrays.copyOf(dy, grown);
                     dz = Arrays.copyOf(dz, grown);
                     cost = Arrays.copyOf(cost, grown);
+                    local = Arrays.copyOf(local, grown);
                 }
                 id = size++;
                 dx[id] = (byte) (offsets[i] >> 24);
                 dz[id] = (byte) (offsets[i] >> 16);
                 dy[id] = (short) offsets[i];
                 cost[id] = costs[i];
+                local[id] = dx[id] + (dz[id] << 4) + (dy[id] << 8);
                 minCost = Math.min(minCost, costs[i]);
                 index.put(key, id);
             }
             ids[i] = (char) id;
         }
         // 読み手は番号を公開してからしか引かないので、配列を使い回したまま差し替えてよい
-        view = new View(dx, dy, dz, cost, minCost);
+        view = new View(dx, dy, dz, cost, local, minCost);
     }
 }

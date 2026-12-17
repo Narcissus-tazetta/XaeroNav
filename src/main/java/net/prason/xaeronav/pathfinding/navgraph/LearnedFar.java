@@ -1,9 +1,13 @@
 package net.prason.xaeronav.pathfinding.navgraph;
 
-import it.unimi.dsi.fastutil.longs.Long2FloatMap;
-import it.unimi.dsi.fastutil.longs.Long2FloatMaps;
-import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap;
-import net.minecraft.core.BlockPos;
+import java.util.Arrays;
+import java.util.function.Consumer;
+
+import org.jspecify.annotations.Nullable;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMaps;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 /**
  * 組んだ窓の値を、窓が動いたあとも覚えておき、窓の外の推定の下限にする（LSS-LRTA*の学習を、窓全体・ノードの細かさで）。
@@ -19,8 +23,13 @@ import net.minecraft.core.BlockPos;
  * ネザーでは、目的地の周りがまだ生成されていない窓の値（生成されていない所は回り込む値になる）が、生成された後も下限に残って
  * 遠回りの出口を選ばせる。差分を覚える（{@link Mode#RESIDUAL}）と、推定の側が後で下がればその分だけ下がる。
  *
+ * <p>覚えた値は、格子の列ごとに高さを添字にした配列で持ち、列は覚えている範囲を覆う並びに置く。窓の縁の推定は1回の組み直しで
+ * 縁の点ごと・窓から出る辺ごとに引かれ、1回引くたびに周りの4本の列の上下{@link #REACH_Y}を見る——点ごとのハッシュ表だと
+ * 1回20回の表引きになり、表も3倍の大きさだった。使うのは高さの幅が狭いネザーの3D粗層だけなので、高さで添字にしても大きくならない。
+ *
  * <p><b>組んだ窓が使う値は後から変えない。</b>窓の値と縁の推定が食い違うと{@link WindowField#descend}が下りきれない。
- * 覚えるたびに表を作り直し、{@link #over}は呼んだ時点の表を掴む。{@link #record}・{@link #clear}は1本のスレッドから呼ぶこと。
+ * 覚えるたびに表を作り直し（覚え直さない列は前の表と分け合う）、{@link #over}は呼んだ時点の表を掴む。
+ * {@link #record}・{@link #clear}は1本のスレッドから呼ぶこと。
  */
 public final class LearnedFar {
 
@@ -43,7 +52,26 @@ public final class LearnedFar {
     /** 引くときに見る上下の幅。床の高さが格子の列ごとに少しずつ違っても拾えるように。 */
     private static final int REACH_Y = 2;
 
-    private volatile Long2FloatOpenHashMap values = new Long2FloatOpenHashMap();
+    /** 列の配列で、覚えていない高さ。覚える値は窓の有限の値（とその推定との差）なので、これとは重ならない。 */
+    private static final float ABSENT = Float.POSITIVE_INFINITY;
+
+    /**
+     * 覚えた表。覚えている範囲を覆う格子の列の並び（{@code width}×{@code depth}、角の列が{@code originX, originZ}）。
+     * 列{@code i}の値は{@code grid[i][y - bottoms[i]]}、覚えていない列は{@code null}。作ったあとは書き換えない。
+     */
+    private record Table(int originX, int originZ, int width, int depth, float @Nullable [][] grid, int[] bottoms,
+                         int points) {
+        static final Table EMPTY = new Table(0, 0, 0, 0, new float[0][], new int[0], 0);
+
+        /** 列{@code x, z}の並びの中の番号。並びの外なら-1。 */
+        int slot(int x, int z) {
+            int ix = (x - originX) / STEP;
+            int iz = (z - originZ) / STEP;
+            return ix >= 0 && ix < width && iz >= 0 && iz < depth ? ix * depth + iz : -1;
+        }
+    }
+
+    private volatile Table table = Table.EMPTY;
 
     private final Mode mode;
 
@@ -67,19 +95,16 @@ public final class LearnedFar {
      * @param base 窓の外の推定（覚えた値を重ねる前のもの）。{@link Mode#RESIDUAL}で差を取る相手。推定の無い点は覚えない
      */
     public void record(WindowField field, FarField base) {
-        int reach = field.radius() * RETAIN_WINDOWS;
-        Long2FloatOpenHashMap current = values;
-        // 大きさを決めずに作ると、別の表を順になめて詰め直すときに値が偏り、1回の記録に数秒かかる（実測377秒/90回）
-        Long2FloatOpenHashMap next = new Long2FloatOpenHashMap(current.size() + field.nodes() / (STEP * STEP));
-        for (Long2FloatMap.Entry entry : Long2FloatMaps.fastIterable(current)) {
-            long key = entry.getLongKey();
-            if (Math.abs(BlockPos.getX(key) - field.centerX()) <= reach
-                    && Math.abs(BlockPos.getZ(key) - field.centerZ()) <= reach) {
-                next.put(key, entry.getFloatValue());
-            }
-        }
+        record(field.centerX(), field.centerZ(), field.radius(),
+                visitor -> field.forEachLatticeValue(STEP, visitor), base);
+    }
+
+    /** {@link #record(WindowField, FarField)}の中身。窓の値は{@code lattice}が格子の点ごとに渡す。 */
+    void record(int centerX, int centerZ, int radius, Consumer<WindowField.NodeValue> lattice, FarField base) {
+        int reach = radius * RETAIN_WINDOWS;
         boolean residual = mode == Mode.RESIDUAL;
-        field.forEachLatticeValue(STEP, (x, y, z, value) -> {
+        Long2ObjectOpenHashMap<Fresh> fresh = new Long2ObjectOpenHashMap<>();
+        lattice.accept((x, y, z, value) -> {
             double learnedValue = value;
             if (residual) {
                 double estimate = base.at(x, y, z);
@@ -88,21 +113,76 @@ public final class LearnedFar {
                 }
                 learnedValue = value - estimate;
             }
-            long key = BlockPos.asLong(x, y, z);
-            float stored = next.getOrDefault(key, Float.NaN);
-            if (Float.isNaN(stored) || learnedValue > stored) {
-                next.put(key, (float) learnedValue);
-            }
+            fresh.computeIfAbsent(columnKey(x, z), k -> new Fresh()).add(y, learnedValue);
         });
-        values = next;
+
+        // 覚えておく範囲（中心から reach 以内の列）と、今回覚える列を覆う並びを作る
+        int minX = Math.floorDiv(centerX - reach + STEP - 1, STEP) * STEP;
+        int minZ = Math.floorDiv(centerZ - reach + STEP - 1, STEP) * STEP;
+        int maxX = Math.floorDiv(centerX + reach, STEP) * STEP;
+        int maxZ = Math.floorDiv(centerZ + reach, STEP) * STEP;
+        for (long key : fresh.keySet()) {
+            minX = Math.min(minX, columnX(key));
+            maxX = Math.max(maxX, columnX(key));
+            minZ = Math.min(minZ, columnZ(key));
+            maxZ = Math.max(maxZ, columnZ(key));
+        }
+        int width = (maxX - minX) / STEP + 1;
+        int depth = (maxZ - minZ) / STEP + 1;
+        float[][] grid = new float[width * depth][];
+        int[] bottoms = new int[width * depth];
+        Table current = table;
+        int points = 0;
+        for (int ix = 0; ix < width; ix++) {
+            int x = minX + ix * STEP;
+            if (Math.abs(x - centerX) > reach) {
+                continue;
+            }
+            for (int iz = 0; iz < depth; iz++) {
+                int z = minZ + iz * STEP;
+                int from = Math.abs(z - centerZ) <= reach ? current.slot(x, z) : -1;
+                if (from >= 0 && current.grid()[from] != null) {
+                    int to = ix * depth + iz;
+                    grid[to] = current.grid()[from];
+                    bottoms[to] = current.bottoms()[from];
+                    points += count(grid[to]);
+                }
+            }
+        }
+        for (Long2ObjectMap.Entry<Fresh> entry : Long2ObjectMaps.fastIterable(fresh)) {
+            long key = entry.getLongKey();
+            int slot = (columnX(key) - minX) / STEP * depth + (columnZ(key) - minZ) / STEP;
+            Fresh column = entry.getValue();
+            float[] before = grid[slot];
+            int bottom = before == null ? column.minY : Math.min(column.minY, bottoms[slot]);
+            int top = before == null ? column.maxY : Math.max(column.maxY, bottoms[slot] + before.length - 1);
+            float[] merged = new float[top - bottom + 1];
+            Arrays.fill(merged, ABSENT);
+            if (before != null) {
+                System.arraycopy(before, 0, merged, bottoms[slot] - bottom, before.length);
+            }
+            for (int i = 0; i < column.size; i++) {
+                int at = column.ys[i] - bottom;
+                float stored = merged[at];
+                if (stored == ABSENT) {
+                    merged[at] = (float) column.values[i];
+                    points++;
+                } else if (column.values[i] > stored) {
+                    merged[at] = (float) column.values[i];
+                }
+            }
+            grid[slot] = merged;
+            bottoms[slot] = bottom;
+        }
+        table = new Table(minX, minZ, width, depth, grid, bottoms, points);
     }
 
     public void clear() {
-        values = new Long2FloatOpenHashMap();
+        table = Table.EMPTY;
     }
 
     public int size() {
-        return values.size();
+        return table.points();
     }
 
     /**
@@ -110,8 +190,8 @@ public final class LearnedFar {
      * 正の部分を足したもの。{@code base}が分からない点は分からないまま。
      */
     public FarField over(FarField base) {
-        Long2FloatOpenHashMap frozen = values;
-        if (frozen.isEmpty() || mode == Mode.NONE) {
+        Table frozen = table;
+        if (frozen.points() == 0 || mode == Mode.NONE) {
             return base;
         }
         boolean residual = mode == Mode.RESIDUAL;
@@ -140,20 +220,69 @@ public final class LearnedFar {
     }
 
     /** 周りの格子の列（水平に1目、上下{@link #REACH_Y}以内）で覚えた値のうち小さい方。無ければ0。 */
-    private static double lookup(Long2FloatOpenHashMap values, int x, int y, int z) {
+    private static double lookup(Table table, int x, int y, int z) {
         int baseX = Math.floorDiv(x, STEP) * STEP;
         int baseZ = Math.floorDiv(z, STEP) * STEP;
-        float best = Float.POSITIVE_INFINITY;
+        float best = ABSENT;
         for (int gx = baseX; gx <= baseX + STEP; gx += STEP) {
             for (int gz = baseZ; gz <= baseZ + STEP; gz += STEP) {
-                for (int gy = y - REACH_Y; gy <= y + REACH_Y; gy++) {
-                    float value = values.getOrDefault(BlockPos.asLong(gx, gy, gz), Float.POSITIVE_INFINITY);
-                    if (value < best) {
-                        best = value;
+                int slot = table.slot(gx, gz);
+                float[] column = slot < 0 ? null : table.grid()[slot];
+                if (column == null) {
+                    continue;
+                }
+                int bottom = table.bottoms()[slot];
+                for (int i = Math.max(0, y - REACH_Y - bottom), end = Math.min(column.length - 1, y + REACH_Y - bottom);
+                     i <= end; i++) {
+                    if (column[i] < best) {
+                        best = column[i];
                     }
                 }
             }
         }
-        return Float.isFinite(best) ? best : 0.0;
+        return best != ABSENT ? best : 0.0;
+    }
+
+    private static int count(float[] column) {
+        int points = 0;
+        for (float value : column) {
+            if (value != ABSENT) {
+                points++;
+            }
+        }
+        return points;
+    }
+
+    private static long columnKey(int x, int z) {
+        return (long) x << 32 | z & 0xFFFF_FFFFL;
+    }
+
+    private static int columnX(long key) {
+        return (int) (key >> 32);
+    }
+
+    private static int columnZ(long key) {
+        return (int) key;
+    }
+
+    /** 1回の記録で1本の列に覚える点。値は丸める前の倍精度のまま持ち、前の値と比べてから丸める。 */
+    private static final class Fresh {
+        int[] ys = new int[8];
+        double[] values = new double[8];
+        int size;
+        int minY = Integer.MAX_VALUE;
+        int maxY = Integer.MIN_VALUE;
+
+        void add(int y, double value) {
+            if (size == ys.length) {
+                ys = Arrays.copyOf(ys, size * 2);
+                values = Arrays.copyOf(values, size * 2);
+            }
+            ys[size] = y;
+            values[size] = value;
+            size++;
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+        }
     }
 }

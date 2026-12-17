@@ -142,9 +142,17 @@ public final class AStarPathfinder {
 
     private @Nullable ExpandFilter expandFilter;
 
-    void expandFilter(@Nullable ExpandFilter filter) {
+    void expandFilter(@Nullable ExpandFilter filter, boolean seedsCoverFilter) {
         this.expandFilter = filter;
+        this.seedsCoverFilter = seedsCoverFilter;
     }
+
+    /**
+     * {@link #exhaust}の種が、{@link #expandFilter}を通る歩きの状態のセルを全部含むか。含むなら、辺を報告した後の緩和は
+     * 乗った状態で展開できる先へのものしか要らない——歩きで展開できる先は値段0の種で下がらず、展開できない先は
+     * 開いても展開されない。
+     */
+    private boolean seedsCoverFilter;
 
     private @Nullable WindowEdge windowEdge;
 
@@ -1222,10 +1230,11 @@ public final class AStarPathfinder {
      * 水中の途中の高さにボートは浮かないので、この判定が船の高さそのものになる。
      */
     boolean isBoatSurface(int x, int y, int z) {
-        long here = view.cell(x, y, z);
+        if (!CellData.water(view.cell(x, y, z))) {
+            return false;
+        }
         long above = view.cell(x, y + 1, z);
-        return CellData.water(here) && !CellData.water(above)
-                && CellData.occupiableWithoutDigging(above);
+        return !CellData.water(above) && CellData.occupiableWithoutDigging(above);
     }
 
     /** 立った姿勢が占める2セルを、掘らずにそのまま通り抜けられるか。 */
@@ -1243,7 +1252,13 @@ public final class AStarPathfinder {
      * そこを割ると非許容になる。速くなる側の得は{@link #stepCost}が水平移動でだけ表す。
      */
     double takeoffSpeedFactor(int x, int y, int z) {
-        double speedFactor = CellData.speedFactor(view.cell(x, y, z));
+        // 1回の展開で移動の種類・向きごとに同じ移動元を引き直すので、直前の1か所だけ覚える。
+        // 値は地形（view）だけで決まり、viewは探索中に変わらない
+        if (takeoffKnown && x == takeoffX && y == takeoffY && z == takeoffZ) {
+            return takeoffFactor;
+        }
+        long standing = view.cell(x, y, z);
+        double speedFactor = CellData.speedFactor(standing);
         if (speedFactor == 1.0) {
             speedFactor = CellData.speedFactor(view.cell(x, y - 1, z));
         }
@@ -1251,11 +1266,45 @@ public final class AStarPathfinder {
         // ツタ・梯子を掴んだ地点から離れる一歩は、ジャンプ系の移動が呼び出し元で禁止済み（onGround()が
         // falseで踏み切れない）なので、ここへ来るのはaddDescend・addDiagonalDescend・addFallだけ。
         // それらは疾走前提の値段のままだと実際より速く見積もる——ActionCosts#CLIMBABLE_TAKEOFF_SPEED_FACTOR参照
-        if (CellData.climbable(view.cell(x, y, z))) {
+        if (CellData.climbable(standing)) {
             speedFactor = Math.min(speedFactor, ActionCosts.CLIMBABLE_TAKEOFF_SPEED_FACTOR);
         }
+        takeoffKnown = true;
+        takeoffX = x;
+        takeoffY = y;
+        takeoffZ = z;
+        takeoffFactor = speedFactor;
         return speedFactor;
     }
+
+    private boolean takeoffKnown;
+    private int takeoffX;
+    private int takeoffY;
+    private int takeoffZ;
+    private double takeoffFactor;
+
+    /**
+     * 踏み切り地点{@code (x, y, z)}の頭上1マス（{@code y+2}）の破壊コスト。昇る移動は向きごとに同じ列を見るので、
+     * 直前の1か所だけ覚える。{@link #columnCost}は地形（view）だけで決まる。
+     */
+    double takeoffClearanceCost(int x, int y, int z) {
+        if (clearanceKnown && x == clearanceX && y == clearanceY && z == clearanceZ) {
+            return clearanceCost;
+        }
+        double cost = columnCost(x, y + 2, y + 2, z, null);
+        clearanceKnown = true;
+        clearanceX = x;
+        clearanceY = y;
+        clearanceZ = z;
+        clearanceCost = cost;
+        return cost;
+    }
+
+    private boolean clearanceKnown;
+    private int clearanceX;
+    private int clearanceY;
+    private int clearanceZ;
+    private double clearanceCost;
 
     /**
      * この探索が、落下ダメージの許容量を理由に着地を捨てたか。捨てていない場合、許容量を緩めて
@@ -1322,6 +1371,14 @@ public final class AStarPathfinder {
                 return 0.0;
             }
         }
+        if (arrivalHazard != null) {
+            int lx = x - hazardMinX;
+            int ly = y - hazardMinY;
+            int lz = z - hazardMinZ;
+            if ((lx | ly | lz) >= 0 && lx < HAZARD_SPAN && ly < HAZARD_SPAN && lz < HAZARD_SPAN) {
+                return windowHazard(x, y, z, lx, ly, lz) ? ActionCosts.EDGE_HAZARD_PENALTY_TICKS : 0.0;
+            }
+        }
         PathNode arrival = node(x, y, z, false);
         if (arrival.edgeHazard == 0) {
             arrival.edgeHazard = 1;
@@ -1333,6 +1390,58 @@ public final class AStarPathfinder {
             }
         }
         return arrival.edgeHazard == 2 ? ActionCosts.EDGE_HAZARD_PENALTY_TICKS : 0.0;
+    }
+
+    /** 着地点を覚える立方体の1辺。セクションとその周り1マス。 */
+    private static final int HAZARD_SPAN = SectionMoves.SIZE + 2;
+    /** 着地点の4方向の隣まで含めた立方体の1辺。 */
+    private static final int BESIDE_SPAN = HAZARD_SPAN + 2;
+
+    private int hazardMinX;
+    private int hazardMinY;
+    private int hazardMinZ;
+    /** 着地点ごとの割増の有無。0は未計算、1は無し、2は有り。{@link #hazardWindow}で用意する。 */
+    private byte @Nullable [] arrivalHazard;
+    /** 隣のセルごとの{@link #deadlyBeside}。0は未計算、1は安全、2は危険。 */
+    private byte @Nullable [] besideDeadly;
+
+    /**
+     * 着地点が{@code (minX, minY, minZ)}から{@link #HAZARD_SPAN}の立方体に入る辺の割増を、ノードを作らずに配列で覚える。
+     * セクションの閉包探索は辺を報告するたびに割増を引くので、着地点ごとのノードの作成と、隣り合う着地点で同じ隣を
+     * 読み直す{@link #deadlyBeside}を省ける。値は地形だけで決まるので、覚えなかったときと同じになる。
+     */
+    void hazardWindow(int minX, int minY, int minZ) {
+        hazardMinX = minX;
+        hazardMinY = minY;
+        hazardMinZ = minZ;
+        arrivalHazard = new byte[HAZARD_SPAN * HAZARD_SPAN * HAZARD_SPAN];
+        besideDeadly = new byte[BESIDE_SPAN * BESIDE_SPAN * BESIDE_SPAN];
+    }
+
+    private boolean windowHazard(int x, int y, int z, int lx, int ly, int lz) {
+        byte[] arrivals = arrivalHazard;
+        int at = (ly * HAZARD_SPAN + lx) * HAZARD_SPAN + lz;
+        byte hazard = arrivals[at];
+        if (hazard == 0) {
+            hazard = 1;
+            byte[] beside = besideDeadly;
+            for (int i = 0; i < CARDINAL_DX.length; i++) {
+                int dx = CARDINAL_DX[i];
+                int dz = CARDINAL_DZ[i];
+                int b = ((ly + 1) * BESIDE_SPAN + lx + 1 + dx) * BESIDE_SPAN + lz + 1 + dz;
+                byte deadly = beside[b];
+                if (deadly == 0) {
+                    deadly = deadlyBeside(x + dx, y, z + dz) ? (byte) 2 : (byte) 1;
+                    beside[b] = deadly;
+                }
+                if (deadly == 2) {
+                    hazard = 2;
+                    break;
+                }
+            }
+            arrivals[at] = hazard;
+        }
+        return hazard == 2;
     }
 
     /** 足の高さで{@code (x, y, z)}へずれたら死ぬか（溶岩に入る・奈落か致死落差を落ちる）。 */
@@ -1397,6 +1506,9 @@ public final class AStarPathfinder {
         edgeCost = escalatorCost;
         if (edgeSink != null) {
             edgeSink.edge(from.x, from.y, from.z, from.boating, x, y, z, boating, edgeCost, kind);
+        }
+        if (seedsCoverFilter && (!boating && !mounted || !expandFilter.expandable(x, y, z))) {
+            return;
         }
         // 息の勘定より先に「そもそも安くならない候補」を捨てる。割増（SUBMERGED_TRAVEL_PENALTY）は
         // 1倍を下回らないので、割増前のコストで改善できないなら割増後も改善できない。
@@ -1499,8 +1611,11 @@ public final class AStarPathfinder {
      * なら水が流れ込んでいるので、到着時の判定（{@code submergedTicks}）も見る。
      */
     double submerged(PathNode from, double digCost) {
+        if (digCost <= 0.0) {
+            return digCost;
+        }
         boolean eyeInWater = CellData.water(view.cell(from.x, from.y + 1, from.z)) || from.submergedTicks > 0.0;
-        if (digCost <= 0.0 || !eyeInWater) {
+        if (!eyeInWater) {
             return digCost;
         }
         // Player#getDigSpeedの !onGround() の分岐

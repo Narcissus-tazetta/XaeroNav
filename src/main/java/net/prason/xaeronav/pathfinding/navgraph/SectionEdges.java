@@ -29,7 +29,7 @@ final class SectionEdges {
     private static final int WORDS = SectionMoves.SIZE * SectionMoves.SIZE * SectionMoves.SIZE / 64;
 
     static final SectionEdges EMPTY = new SectionEdges(new long[WORDS], new char[0], new int[1], new char[0], 0,
-            new char[0], new int[1], new char[0], 0);
+            new char[0], new int[1], new char[0], 0, new char[0]);
 
     private final long[] nodeBits;
     /** 語ごとの、それより前の語にあるノードの数。 */
@@ -47,9 +47,14 @@ final class SectionEdges {
     private final int[] inPatternStart;
     final char[] inMove;
     private final int inEdges;
+    /**
+     * セクションの外へ出る辺を1本でも持つノードの番号（昇順）。組み直しのたびに辺を全部なめて中で閉じる辺を捨てるより、
+     * 出る辺を持つノードだけを見る方が速い（中で閉じる辺は{@link #inMove}に別に持っている）。
+     */
+    final char[] crossNodes;
 
     private SectionEdges(long[] nodeBits, char[] pattern, int[] patternStart, char[] move, int edges,
-                         char[] inPattern, int[] inPatternStart, char[] inMove, int inEdges) {
+                         char[] inPattern, int[] inPatternStart, char[] inMove, int inEdges, char[] crossNodes) {
         this.nodeBits = nodeBits;
         this.pattern = pattern;
         this.patternStart = patternStart;
@@ -59,6 +64,7 @@ final class SectionEdges {
         this.inPatternStart = inPatternStart;
         this.inMove = inMove;
         this.inEdges = inEdges;
+        this.crossNodes = crossNodes;
         this.rank = new char[WORDS];
         int count = 0;
         for (int w = 0; w < WORDS; w++) {
@@ -122,7 +128,7 @@ final class SectionEdges {
     /** 覚えている配列のおおよそのバイト数。 */
     long bytes() {
         return 8L * WORDS + 2L * WORDS + 2L * pattern.length + 4L * patternStart.length + 2L * move.length
-                + 2L * inPattern.length + 4L * inPatternStart.length + 2L * inMove.length + 64;
+                + 2L * inPattern.length + 4L * inPatternStart.length + 2L * inMove.length + 2L * crossNodes.length + 64;
     }
 
     /** @return 打ち切られたら{@code null} */
@@ -162,7 +168,7 @@ final class SectionEdges {
         Shared out = shareOutgoing(w, n, ids, nodeBits, nodeCount);
         Shared in = shareInside(w, ids, nodeBits, nodeCount);
         return new SectionEdges(nodeBits, out.pattern(), out.start(), out.move(), n, in.pattern(), in.start(),
-                in.move(), in.edges());
+                in.move(), in.edges(), crossingNodes(w, nodeBits, nodeCount));
     }
 
     /**
@@ -350,6 +356,33 @@ final class SectionEdges {
         int inPatterns = share(inAll, nodeEnd, nodeCount, inPattern, patternStart, w.table);
         return new Shared(inPattern, Arrays.copyOf(patternStart, inPatterns + 1),
                 Arrays.copyOf(inAll, patternStart[inPatterns]), inside);
+    }
+
+    /** セクションの外へ出る辺を持つノードの番号を昇順に集める。 */
+    private static char[] crossingNodes(Scratch w, long[] nodeBits, int nodeCount) {
+        int[] offset = w.sortedOffset;
+        int[] groupEnd = w.groupEnd;
+        char[] crossing = new char[nodeCount];
+        int size = 0;
+        int node = 0;
+        int previous = 0;
+        for (int l = 0; l < LOCALS; l++) {
+            if ((nodeBits[l >> 6] & 1L << l) == 0) {
+                continue;
+            }
+            for (int i = previous; i < groupEnd[l]; i++) {
+                int x = (l & 15) + (byte) (offset[i] >> 24);
+                int z = (l >> 4 & 15) + (byte) (offset[i] >> 16);
+                int y = (l >> 8) + (short) offset[i];
+                if (((x | y | z) & ~15) != 0) {
+                    crossing[size++] = (char) node;
+                    break;
+                }
+            }
+            previous = groupEnd[l];
+            node++;
+        }
+        return Arrays.copyOf(crossing, size);
     }
 
     /** 位置{@code from}から相対座標{@code offsetKey}へ動いた先が同じセクションのノードなら、その位置。でなければ-1。 */

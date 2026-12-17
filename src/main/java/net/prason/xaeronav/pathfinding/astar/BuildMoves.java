@@ -259,7 +259,7 @@ final class BuildMoves {
                 || CellData.water(standing)) {
             return;
         }
-        double clearanceCost = owner.columnCost(from.x, from.y + 2, from.y + 2, from.z, null);
+        double clearanceCost = owner.takeoffClearanceCost(from.x, from.y, from.z);
         if (Double.isInfinite(clearanceCost)) {
             return;
         }

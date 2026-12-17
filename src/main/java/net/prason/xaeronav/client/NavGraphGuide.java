@@ -605,7 +605,7 @@ final class NavGraphGuide {
             int[] center = NavGraph.aheadCenter(at.getX(), at.getZ(), key.goal().getX(), key.goal().getZ(), window,
                     aheadRadius);
             NavGraph.Refreshed ahead = current.refresh(view::forGraphBuild, center[0], center[1], aheadRadius, loaded,
-                    seeds, key.rides(), pool, workers, cancelled);
+                    seeds, key.rides(), null, pool, workers, cancelled);
             if (ahead == null) {
                 return null;
             }
@@ -614,8 +614,8 @@ final class NavGraphGuide {
                     ahead.field().buildMillis(), aheadRadius, center[0], center[1]);
             early.accept(ahead.field());
         }
-        return current.refresh(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, seeds, key.rides(), pool,
-                workers, cancelled);
+        return current.refresh(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, seeds, key.rides(), at,
+                pool, workers, cancelled);
     }
 
     /**
