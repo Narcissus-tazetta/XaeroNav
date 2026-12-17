@@ -193,7 +193,7 @@ public final class WindowField implements CostToGo {
         }
 
         /**
-         * 1周目が小分けごとに覚える、窓の中でセクションをまたいで入る辺の行き先と移動。2周目はこれを写すだけで済み、
+         * 1周目が列ごと（色分けしないときは小分けごと）に覚える、窓の中でセクションをまたいで入る辺の行き先と移動。2周目はこれを写すだけで済み、
          * 全部の辺をもう一度辿って行き先を引き直さなくてよい。覚えない設定なら{@code null}。
          */
         IntArrayList @Nullable [] crossTargets(int tasks) {
@@ -459,18 +459,20 @@ public final class WindowField implements CostToGo {
         if (goalId >= 0) {
             distance[goalId] = 0.0;
         }
-        IntArrayList @Nullable [] crossTargets = buffers.crossTargets((index.slots() + SLOTS_PER_TASK - 1) / SLOTS_PER_TASK);
+        // 辺を覚えるかどうかによらず、行き先を共有しない列ごとに色を分けて回し、原子的に足さずに済ませる。
+        // 覚える置き場は、色分けなら列ごと、そうでなければ小分けごと
+        boolean colored = parallel.workers() > 1 && withinNeighbors(moves);
+        IntArrayList @Nullable [] crossTargets = buffers.crossTargets(colored ? index.columnFrom.length
+                : (index.slots() + SLOTS_PER_TASK - 1) / SLOTS_PER_TASK);
         Assembly assembly = new Assembly(index, moves, position, distance, buffers.start(n + 2), far, goal,
                 centerX, centerZ, radius, parallel.workers() > 1, new AtomicBoolean(), crossTargets,
                 crossTargets == null ? null : buffers.crossMoves());
 
         // 1周目: 窓の中でセクションをまたいで入る辺を行き先ごとに数え（start[行き先+2]）、窓から出る辺は種にする。
         // セクションの中で閉じる入る辺はセクションが覚えている（SectionEdges#inFirst）
-        // 辺を覚えないなら、行き先を共有しない列ごとに色を分けて回し、原子的に足さずに済ませる（覚える版は小分けごとの
-        // 置き場がslotの並びに結びついているので従来どおり）
-        boolean colored = parallel.workers() > 1 && crossTargets == null && withinNeighbors(moves);
-        if (colored ? !forEachColor(index, parallel, cancelled, (from, to) -> assembly.count(from, to, false))
-                : !parallel.forEach(index.slots(), SLOTS_PER_TASK, cancelled, assembly::count)) {
+        if (colored ? !forEachColor(index, parallel, cancelled, (column, from, to) -> assembly.count(from, to, column, false))
+                : !parallel.forEach(index.slots(), SLOTS_PER_TASK, cancelled,
+                        (from, to) -> assembly.count(from, to, from / SLOTS_PER_TASK, assembly.concurrent()))) {
             return null;
         }
         long countedAt = MonotonicTime.millis();
@@ -482,8 +484,9 @@ public final class WindowField implements CostToGo {
         char[] inMove = buffers.inMove(m);
         // 2周目: 行き先ごとに、セクションをまたいで入ってくる辺の移動を埋める。出発点は行き先から移動を引き戻せば分かる。
         // 並べると入る辺の並び順は変わるが、距離は変わらない
-        if (colored ? !forEachColor(index, parallel, cancelled, (from, to) -> assembly.fillByWalking(from, to, inMove, false))
-                : !parallel.forEach(index.slots(), SLOTS_PER_TASK, cancelled, (from, to) -> assembly.fill(from, to, inMove))) {
+        if (colored ? !forEachColor(index, parallel, cancelled, (column, from, to) -> assembly.fill(from, to, column, inMove, false))
+                : !parallel.forEach(index.slots(), SLOTS_PER_TASK, cancelled,
+                        (from, to) -> assembly.fill(from, to, from / SLOTS_PER_TASK, inMove, assembly.concurrent()))) {
             return null;
         }
         long filledAt = MonotonicTime.millis();
@@ -524,13 +527,12 @@ public final class WindowField implements CostToGo {
     }
 
     /** 色ごとに、その色の列を並べて回す。色の間で待ち合わせるので、別の色の列とは同時に走らない。 */
-    private static boolean forEachColor(Index index, Parallel parallel, BooleanSupplier cancelled,
-                                        Parallel.Range slots) {
+    private static boolean forEachColor(Index index, Parallel parallel, BooleanSupplier cancelled, ColumnRange slots) {
         for (int c = 0; c < Index.COLORS; c++) {
             int first = index.colorStart[c];
             if (!parallel.forEach(index.colorStart[c + 1] - first, COLUMNS_PER_TASK, cancelled, (from, to) -> {
                 for (int k = first + from; k < first + to; k++) {
-                    if (!slots.run(index.columnFrom[k], index.columnTo[k])) {
+                    if (!slots.run(k, index.columnFrom[k], index.columnTo[k])) {
                         return false;
                     }
                 }
@@ -540,6 +542,12 @@ public final class WindowField implements CostToGo {
             }
         }
         return true;
+    }
+
+    /** 列{@code column}（slot {@code from..to}）を回す。 */
+    @FunctionalInterface
+    private interface ColumnRange {
+        boolean run(int column, int from, int to);
     }
 
     /** {@code at}に一番近い（{@link #NEAREST_REACH}以内、マンハッタン距離で）ノード。無ければ-1。 */
@@ -569,7 +577,7 @@ public final class WindowField implements CostToGo {
      * @param start       1周目で行き先ごとの入る辺の数、2周目以降は行き先ごとの入る辺の始まり
      * @param concurrent  並べて回すか。並べるときだけ配列へ原子的に書く
      * @param goalEntered 目的地そのものへ入る辺が1本でもあったか
-     * @param crossTargets 1周目が小分けごとに覚える、セクションをまたいで入る辺の行き先（{@link Buffers#crossTargets}）。
+     * @param crossTargets 1周目が列ごと（色分けしないときは小分けごと）に覚える、セクションをまたいで入る辺の行き先（{@link Buffers#crossTargets}）。
      *                     覚えないなら{@code null}で、2周目は辺を辿り直す
      * @param crossMoves  その辺の移動
      */
@@ -582,13 +590,11 @@ public final class WindowField implements CostToGo {
          * 1周目。セクション{@code fromSlot..toSlot}について、窓の中でセクションをまたいで入る辺を行き先ごとに数え、
          * 窓の縁の点と窓から出る辺を種にする。種はセクションの自分のノードにしか書かないので、数える所だけ
          * 並べたときに原子的に足す。
+         *
+         * @param list   覚える辺の置き場の番号（{@link Buffers#crossTargets}）
+         * @param atomic 行き先の数を原子的に足すか。同じ行き先へ同時に書く小分けが無いなら要らない
          */
-        boolean count(int fromSlot, int toSlot) {
-            return count(fromSlot, toSlot, concurrent);
-        }
-
-        /** @param atomic 行き先の数を原子的に足すか。同じ行き先へ同時に書く小分けが無いなら要らない */
-        boolean count(int fromSlot, int toSlot, boolean atomic) {
+        boolean count(int fromSlot, int toSlot, int list, boolean atomic) {
             Index index = this.index;
             MoveTable.View moves = this.moves;
             int[] position = this.position;
@@ -600,8 +606,8 @@ public final class WindowField implements CostToGo {
             IntArrayList targets = null;
             CharArrayList crossing = null;
             if (crossTargets != null && crossMoves != null) {
-                targets = crossTargets[fromSlot / SLOTS_PER_TASK];
-                crossing = crossMoves[fromSlot / SLOTS_PER_TASK];
+                targets = crossTargets[list];
+                crossing = crossMoves[list];
                 targets.clear();
                 crossing.clear();
             }
@@ -673,17 +679,17 @@ public final class WindowField implements CostToGo {
         }
 
         /** 2周目。セクション{@code fromSlot..toSlot}から出てセクションをまたぐ辺の移動を、行き先の入る辺の欄へ埋める。 */
-        boolean fill(int fromSlot, int toSlot, char[] inMove) {
+        boolean fill(int fromSlot, int toSlot, int list, char[] inMove, boolean atomic) {
             int[] start = this.start;
             if (crossTargets == null || crossMoves == null) {
-                return fillByWalking(fromSlot, toSlot, inMove, concurrent);
+                return fillByWalking(fromSlot, toSlot, inMove, atomic);
             }
-            IntArrayList targetList = crossTargets[fromSlot / SLOTS_PER_TASK];
+            IntArrayList targetList = crossTargets[list];
             int[] targets = targetList.elements();
-            char[] crossing = crossMoves[fromSlot / SLOTS_PER_TASK].elements();
+            char[] crossing = crossMoves[list].elements();
             for (int k = 0, size = targetList.size(); k < size; k++) {
                 int target = targets[k];
-                int slot = concurrent ? (int) INTS.getAndAdd(start, target + 1, 1) : start[target + 1]++;
+                int slot = atomic ? (int) INTS.getAndAdd(start, target + 1, 1) : start[target + 1]++;
                 inMove[slot] = crossing[k];
             }
             return true;
