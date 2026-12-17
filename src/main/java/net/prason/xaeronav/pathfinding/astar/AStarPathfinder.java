@@ -1627,6 +1627,16 @@ public final class AStarPathfinder {
      * 立った姿勢で占有する2セル（足元・頭）の破壊コスト。
      */
     double standingBodyCost(int x, int y, int z, @Nullable DigCellSink cells) {
+        BodyMemo memo = bodyMemo;
+        if (memo != null && cells == null) {
+            int at = memo.index(x, y, z, BodyMemo.STANDING);
+            if (at >= 0) {
+                if (memo.known(at)) {
+                    return memo.values[at];
+                }
+                return memo.store(at, columnCost(x, y, y + 1, z, null));
+            }
+        }
         return columnCost(x, y, y + 1, z, cells);
     }
 
@@ -1635,7 +1645,77 @@ public final class AStarPathfinder {
      * 降りた先が{@code y-1}）。
      */
     double descendingBodyCost(int x, int y, int z, @Nullable DigCellSink cells) {
+        BodyMemo memo = bodyMemo;
+        if (memo != null && cells == null) {
+            int at = memo.index(x, y, z, BodyMemo.DESCENDING);
+            if (at >= 0) {
+                if (memo.known(at)) {
+                    return memo.values[at];
+                }
+                return memo.store(at, columnCost(x, y - 1, y + 1, z, null));
+            }
+        }
         return columnCost(x, y - 1, y + 1, z, cells);
+    }
+
+    /** 体の費用を覚える箱（{@link BodyMemo}）。閉包の探索だけが使う。 */
+    private @Nullable BodyMemo bodyMemo;
+
+    /** セクションの殻の周りで、体の費用を{@code memo}に覚える。読むのは固定した{@link #view}だけなので、値は地形で決まる。 */
+    void bodyMemo(BodyMemo memo, int minX, int minY, int minZ) {
+        memo.begin(minX, minY, minZ);
+        bodyMemo = memo;
+    }
+
+    /**
+     * 立つ・降りるときの体の費用（{@link #standingBodyCost}・{@link #descendingBodyCost}）を、セクションとその周り1マスの
+     * 箱で覚える。同じ着地点を周りの8方向や上り下りの手から何度も引くので、2回目からは列を読み直さずに済む。
+     * セクションごとに箱を空にし直すと配列を埋める手間がかかるので、世代の番号で「今の箱で書いたか」を見分ける。
+     * 1つのスレッドが占有する。
+     */
+    static final class BodyMemo {
+        static final int STANDING = 0;
+        static final int DESCENDING = 1;
+        private static final int SPAN = SectionMoves.SIZE + 2;
+        private static final int CELLS = SPAN * SPAN * SPAN;
+
+        final double[] values = new double[2 * CELLS];
+        private final int[] stamps = new int[2 * CELLS];
+        private int generation;
+        private int minX;
+        private int minY;
+        private int minZ;
+
+        void begin(int minX, int minY, int minZ) {
+            this.minX = minX;
+            this.minY = minY;
+            this.minZ = minZ;
+            if (++generation == 0) {
+                Arrays.fill(stamps, 0);
+                generation = 1;
+            }
+        }
+
+        /** 箱の中なら欄の番号、外なら-1。 */
+        int index(int x, int y, int z, int kind) {
+            int lx = x - minX;
+            int ly = y - minY;
+            int lz = z - minZ;
+            if ((lx | ly | lz) < 0 || lx >= SPAN || ly >= SPAN || lz >= SPAN) {
+                return -1;
+            }
+            return kind * CELLS + (ly * SPAN + lx) * SPAN + lz;
+        }
+
+        boolean known(int at) {
+            return stamps[at] == generation;
+        }
+
+        double store(int at, double value) {
+            stamps[at] = generation;
+            values[at] = value;
+            return value;
+        }
     }
 
     /**
