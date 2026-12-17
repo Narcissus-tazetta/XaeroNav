@@ -180,21 +180,44 @@ public final class AStarPathfinder {
         goalY = Integer.MIN_VALUE / 2;
         this.goalZ = goalZ;
         lineTieBreak = false;
-        for (int i = 0; i < count; i++) {
-            long seed = seeds[i];
-            PathNode node = node(BlockPos.getX(seed), BlockPos.getY(seed), BlockPos.getZ(seed), false);
-            if (node.cost == 0.0 || node.closed) {
-                continue;
+        int expanded = 0;
+        if (seedsCoverFilter) {
+            // 種はどれも値段0で、歩きの緩和はしない（seedsCoverFilter）ので、ヒープに積んでも取り出す順が変わるだけ。
+            // 値段0の種は値段のある乗った状態のノードより必ず先に出るので、渡された順に全部展開してから残りをヒープで回す。
+            // ヒープの同値の順は散らばっていて、セルの記憶が当たりにくい
+            for (int i = 0; i < count; i++) {
+                if ((expanded & CHECK_INTERVAL_MASK) == 0 && cancelled.getAsBoolean()) {
+                    return -1;
+                }
+                long seed = seeds[i];
+                PathNode node = node(BlockPos.getX(seed), BlockPos.getY(seed), BlockPos.getZ(seed), false);
+                if (node.closed) {
+                    continue;
+                }
+                node.cost = 0.0;
+                node.combinedCost = 0.0;
+                node.closed = true;
+                expanded++;
+                if (expandFilter == null || expandFilter.expandable(node.x, node.y, node.z)) {
+                    expand(node);
+                }
             }
-            node.cost = 0.0;
-            node.combinedCost = 0.0;
-            if (node.isOpen()) {
-                open.update(node);
-            } else {
-                open.insert(node);
+        } else {
+            for (int i = 0; i < count; i++) {
+                long seed = seeds[i];
+                PathNode node = node(BlockPos.getX(seed), BlockPos.getY(seed), BlockPos.getZ(seed), false);
+                if (node.cost == 0.0 || node.closed) {
+                    continue;
+                }
+                node.cost = 0.0;
+                node.combinedCost = 0.0;
+                if (node.isOpen()) {
+                    open.update(node);
+                } else {
+                    open.insert(node);
+                }
             }
         }
-        int expanded = 0;
         while (!open.isEmpty()) {
             if ((expanded & CHECK_INTERVAL_MASK) == 0 && cancelled.getAsBoolean()) {
                 return -1;
