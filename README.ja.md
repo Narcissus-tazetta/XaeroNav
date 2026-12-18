@@ -49,7 +49,8 @@
 <details>
 <summary>対応 Minecraft・ローダー</summary>
 
-- Minecraft 26.4 / Forge 67.0.5 以降、または Fabric（Fabric Loader 0.20.0 以降 + Fabric API 0.169.4 以降）
+- Minecraft 26.4.1 / Forge 68.0.0 以降、または Fabric（Fabric Loader 0.20.0 以降 + Fabric API 0.169.4 以降）。
+  どちらの jar も Minecraft 26.4（Forge 67.0.5 以降）でも動く
 - Minecraft 26.3 / NeoForge 26.3.0.119 以降、Forge 66.0.9 以降、または Fabric（Fabric Loader 0.19.0 以降 + Fabric API 0.161.0 以降）
 - Minecraft 26.2 / NeoForge 26.2.0.88 以降、Forge 65.1.3 以降、または Fabric（Fabric Loader 0.19.0 以降 +
   Fabric API 0.161.0 以降）
@@ -89,7 +90,7 @@
 
 1.21.1・1.21.4・1.21.5・1.20.4 なら World Map 1.44.2 以降・Minimap 26.4.2 以降、26.1.2・1.21.11・1.21.10・1.21.8・1.20.1・1.19.2・1.18.2・1.16.5 なら World Map 1.46.0 以降・
 Minimap 26.5.0 以降、26.2 なら World Map 1.46.1 以降・Minimap 26.5.1 以降、26.3 なら World Map 1.46.4 以降・Minimap 26.5.3 以降、
-26.4 なら World Map 1.47.6 以降・Minimap 26.6.5 以降。
+26.4・26.4.1 なら World Map 1.47.6 以降・Minimap 26.6.5 以降（Forge 67.0.6 以降では World Map 1.47.8 以降・Minimap 26.6.7 以降）。
 1.21.3 なら World Map 1.40.6 以降・Minimap 25.3.5 以降。
 Xaero の更新が止まっている版では最後の版を使う（1.20.2・1.20.5・1.20.6 は World Map 1.39.12・Minimap 25.2.10
 （Forge 版の Minimap は 25.2.12）、1.21.6 は World Map 1.39.10・Minimap 25.2.7、1.21.7 は World Map 1.39.12・

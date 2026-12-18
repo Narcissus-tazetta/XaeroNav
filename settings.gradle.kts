@@ -45,8 +45,8 @@ stonecutter {
         }
 
         // NeoForge 26.4は安定版（betaでない版）が出るまで足さない
-        match("26.4", "forge")
-        node("26.4-fabric", "26.4", "build.fabric-26.gradle.kts")
+        match("26.4.1", "forge")
+        node("26.4.1-fabric", "26.4.1", "build.fabric-26.gradle.kts")
         match("26.3", "neoforge", "forge")
         node("26.3-fabric", "26.3", "build.fabric-26.gradle.kts")
         match("26.2", "neoforge", "forge")

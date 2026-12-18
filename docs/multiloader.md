@@ -10,8 +10,8 @@ XaeroNav は 1 つのソースツリーから、対応するローダーとバ�
 
 | ノード | Minecraft | ローダー |
 |---|---|---|
-| `26.4-fabric` | 26.4 | Fabric Loader 0.20.0+ / Fabric API 0.169.4+ |
-| `26.4-forge` | 26.4 | Forge 67.0.5+ |
+| `26.4.1-fabric` | 26.4.1（26.4でも） | Fabric Loader 0.20.0+ / Fabric API 0.169.4+ |
+| `26.4.1-forge` | 26.4.1（26.4でも） | Forge 68.0.0+（26.4はForge 67.0.5+） |
 | `26.3-neoforge` | 26.3 | NeoForge 26.3.0.119+ |
 | `26.3-fabric` | 26.3 | Fabric Loader 0.19.0+ / Fabric API 0.161.0+ |
 | `26.3-forge` | 26.3 | Forge 66.0.9+ |
@@ -234,6 +234,7 @@ Fabric・Forge・NeoForgeの3ローダーを持つ。1.21.1と1.21.5の間にあ
 
 | jar | 下側の版 |
 |---|---|
+| `26.4.1-fabric`・`26.4.1-forge` | 26.4 |
 | `26.1.2-fabric` | 26.1・26.1.1 |
 | `1.21.10-fabric` | 1.21.9 |
 | `1.21.8-fabric` | 1.21.6・1.21.7 |
@@ -286,12 +287,12 @@ Modrinth・CurseForgeへ付ける対応バージョンの両方を決める。
   `lambda$addMainPass$1`の引数は1.21.4と同じ。
 - `pack.mcmeta`のresource pack formatは1.20.2が18、1.20.6が32、1.21.3が42。
 
-## 26.1・26.2・26.3・26.4
+## 26.1・26.2・26.3・26.4・26.4.1
 
 難読化されていない世代（Java 25）。ビルドの土台から変わる。NeoForge 26.4は安定版が出ていない（betaのみ）ので足していない。
 
 - Java 25で動く（`javaVersionFor`）。Mixinの`compatibilityLevel`はForgeが`JAVA_25`を知らないので21で頭打ちにする。
-  パック形式は公式クライアントの`version.json`の値（26.1.2はresource 84 / data 101、26.2は88 / 107、26.3は97 / 121、26.4は104 / 129）。
+  パック形式は公式クライアントの`version.json`の値（26.1.2はresource 84 / data 101、26.2は88 / 107、26.3は97 / 121、26.4と26.4.1は104 / 129）。
 - Fabricは`build.fabric-26.gradle.kts`（リマップしない`net.fabricmc.fabric-loom`）。マッピング・`mod*`依存・`remapJar`が無い。
   キー登録は`KeyMappingHelper`、世界の描画は26.3まで`LevelRenderEvents.END_MAIN`（`poseStack()`）、
   26.4はメインパスが閉じた直後の`AFTER_RENDER_PASS`。
@@ -312,6 +313,11 @@ Modrinth・CurseForgeへ付ける対応バージョンの両方を決める。
   石・土・草・泥・苔・砂・テラコッタ・ナイリウムのタグと明示したブロックで近似している。
 - NeoForge 26.3のASM 9.11は`GuiMap`全体のフレーム再計算が演算上限を超える。地図の描画・キー入力・右クリックは
   `neoforge-26.3/`のClassProcessorが既存のフレームを保って呼び出しを差し込む。配布jarにはLIBRARYとして同梱する。
+- 26.4.1はXaeroNavが参照するMinecraft・Forge・Fabric APIの形が26.4と同じなので、26.4.1のjarで26.4も受ける。
+  Xaeroに26.4.1専用の配布は無く、26.4向けのjarが26.4.1も受け付けるので、座標だけ26.4に読み替える（`xaeroMinecraftFor`）。
+  Forge 67.0.6で`MinecraftForge.EVENT_BUS`が消え、それを参照するxaerolib 1.9.0以前は67.0.6以降（26.4.1のForge 68を含む）で
+  動かない。World Map 1.47.8・Minimap 26.6.7（xaerolib 1.9.1）からが対応版。MOD定義の下限は、Forge 67.0.5の利用者のために
+  1.47.6・26.6.5のままにしてある。
 - 26.4の描画は`RenderPassLayouts.COLOR_DEPTH`を使う。遮蔽された経路は深度を書かない非OITのパイプラインで描く。
 - 手元の確認: `-Pxaeronav.quickPlay=<ワールド名>`でタイトル画面を飛ばして既存のワールドへ入れる
   （`options.txt`が無いと最初のアクセシビリティ画面で止まる）。
