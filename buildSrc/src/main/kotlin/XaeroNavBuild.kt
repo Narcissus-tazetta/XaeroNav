@@ -78,7 +78,7 @@ fun packFormatFor(minecraftVersion: String): Int = when (minecraftVersion) {
     "26.1.2" -> 84
     "26.2" -> 88
     "26.3" -> 97
-    "26.4" -> 104
+    "26.4.1" -> 104
     else -> error("pack_formatが未登録のMinecraft $minecraftVersion。クライアントjarのversion.jsonから足すこと")
 }
 
@@ -96,10 +96,14 @@ fun xaeroModuleCoordinates(
     worldmapVersion: String,
     minimapVersion: String,
 ): List<String> = listOfNotNull(
-    xaerolibVersion.takeIf { it != "none" }?.let { "xaero.lib:xaerolib-$loader-$minecraftVersion:$it" },
-    xaeroCoordinate("xaero.map:xaeroworldmap-$loader-$minecraftVersion", "xaeros-world-map", worldmapVersion),
-    xaeroCoordinate("xaero.minimap:xaerominimap-$loader-$minecraftVersion", "xaeros-minimap", minimapVersion),
+    xaerolibVersion.takeIf { it != "none" }?.let { "xaero.lib:xaerolib-$loader-${xaeroMinecraftFor(minecraftVersion)}:$it" },
+    xaeroCoordinate("xaero.map:xaeroworldmap-$loader-${xaeroMinecraftFor(minecraftVersion)}", "xaeros-world-map", worldmapVersion),
+    xaeroCoordinate("xaero.minimap:xaerominimap-$loader-${xaeroMinecraftFor(minecraftVersion)}", "xaeros-minimap", minimapVersion),
 )
+
+/** XaeroのartifactIdに入るMinecraft版。26.4.1専用の配布は無く、26.4向けのjarが26.4.1も受け付ける（`[26.4, 26.5.0)`）。 */
+private fun xaeroMinecraftFor(minecraftVersion: String): String =
+    if (minecraftVersion == "26.4.1") "26.4" else minecraftVersion
 
 private fun xaeroCoordinate(xaeroModule: String, modrinthProject: String, version: String): String =
     if (version.startsWith("modrinth:")) "maven.modrinth:$modrinthProject:${version.removePrefix("modrinth:")}"
@@ -238,6 +242,7 @@ fun minecraftCompatFor(node: String): List<String> = when (node) {
     "1.21.8-fabric" -> listOf("1.21.6", "1.21.7")
     "1.21.10-fabric" -> listOf("1.21.9")
     "26.1.2-fabric" -> listOf("26.1", "26.1.1")
+    "26.4.1-fabric", "26.4.1-forge" -> listOf("26.4")
     else -> emptyList()
 }
 
@@ -290,7 +295,7 @@ fun dataPackFormatFor(minecraftVersion: String): Int = when (minecraftVersion) {
     "26.1.2" -> 101
     "26.2" -> 107
     "26.3" -> 121
-    "26.4" -> 129
+    "26.4.1" -> 129
     else -> error("データパックの形式が未登録のMinecraft $minecraftVersion。クライアントjarのversion.jsonから足すこと")
 }
 
