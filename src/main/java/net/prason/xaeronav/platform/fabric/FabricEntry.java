@@ -38,6 +38,9 @@ import net.minecraft.commands.CommandSourceStack;
 ^///?}
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+//? if >=1.21.11 {
+/^import net.minecraft.server.permissions.PermissionSet;
+^///?}
 import net.prason.xaeronav.XaeroNav;
 import net.prason.xaeronav.client.ClientCompat;
 import net.prason.xaeronav.client.NavCommandSink;
@@ -114,19 +117,18 @@ public final class FabricEntry implements ClientModInitializer {
         /^// プレイヤーからCommandSourceStackを作る口がサーバー側（ServerLevelを要る）にしか無くなった。
         // 座標の解決が読むのは位置・向き・エンティティだけなので、それだけを持たせて組み立てる
         FabricClientCommandSource source = ctx.getSource();
-        try {
-            java.lang.reflect.Constructor<?> constructor = CommandSourceStack.class.getConstructors()[0];
-            Class<?> permissionType = constructor.getParameterTypes()[4];
-            Object permission = permissionType == int.class ? 0 : java.lang.reflect.Proxy.newProxyInstance(
-                    permissionType.getClassLoader(), new Class<?>[] {permissionType},
-                    (proxy, method, arguments) -> method.getReturnType() == boolean.class ? false : proxy);
-            CommandSourceStack stack = (CommandSourceStack) constructor.newInstance(
-                    CommandSource.NULL, source.getPosition(), source.getRotation(), null, permission,
-                    "", Component.empty(), null, source.getPlayer());
-            return ctx.getArgument(name, Coordinates.class).getBlockPos(stack);
-        } catch (ReflectiveOperationException exception) {
-            throw new IllegalStateException("Cannot construct a client command source", exception);
-        }
+        //? if >=26.3 {
+        /^¹CommandSourceStack stack = new CommandSourceStack(CommandSource.NULL, source.getPosition(),
+                source.getRotation(), null, PermissionSet.NO_PERMISSIONS, null, source.getPlayer());
+        ¹^///?} else if >=1.21.11 {
+        /^¹CommandSourceStack stack = new CommandSourceStack(CommandSource.NULL, source.getPosition(),
+                source.getRotation(), null, PermissionSet.NO_PERMISSIONS, "", Component.empty(), null,
+                source.getPlayer());
+        ¹^///?} else {
+        CommandSourceStack stack = new CommandSourceStack(CommandSource.NULL, source.getPosition(),
+                source.getRotation(), null, 0, "", Component.empty(), null, source.getPlayer());
+        //?}
+        return ctx.getArgument(name, Coordinates.class).getBlockPos(stack);
         ^///?} else {
         return ctx.getArgument(name, Coordinates.class)
                 .getBlockPos(ctx.getSource().getPlayer().createCommandSourceStack());
