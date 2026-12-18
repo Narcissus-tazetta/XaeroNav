@@ -13,6 +13,7 @@ import net.prason.xaeronav.pathfinding.navgraph.FarField;
 import net.prason.xaeronav.pathfinding.navgraph.LoadedArea;
 import net.prason.xaeronav.pathfinding.navgraph.NavGraph;
 import net.prason.xaeronav.pathfinding.navgraph.WindowField;
+import net.prason.xaeronav.pathfinding.navgraph.WindowRides;
 import net.prason.xaeronav.pathfinding.world.ArrayCells;
 import net.prason.xaeronav.pathfinding.world.FakeCells;
 import net.prason.xaeronav.pathfinding.world.StanceFinder;
@@ -65,8 +66,9 @@ class NavGraphFirstBuildBenchTest {
                     // 本番の初回の先出し（NavGraphGuide）: 目的地の側へ寄せた小さい窓を先に組んでガイドを出し、続けて窓全体を組む
                     int[] center = NavGraph.aheadCenter(player.getX(), player.getZ(), goal.getX(), goal.getZ(), WINDOW,
                             AHEAD);
-                    NavGraph.Refreshed ahead = graph.refresh(() -> window, center[0], center[1], AHEAD,
-                            LoadedArea.square(player.getX(), player.getZ(), WINDOW), far, ForkJoinPool.commonPool(),
+                    NavGraph.Refreshed ahead = graph.refreshAhead(() -> window, center[0], center[1], AHEAD,
+                            LoadedArea.square(player.getX(), player.getZ(), WINDOW), far, WindowRides.NONE, player,
+                            ForkJoinPool.commonPool(),
                             workers, () -> false);
                     System.out.printf(Locale.ROOT, "プレイヤー%s 回%d 先出し半径%d 構築%dms ガイド%dms セクション%d%n",
                             player.toShortString(), round, AHEAD, ahead.buildMillis(), ahead.field().buildMillis(),

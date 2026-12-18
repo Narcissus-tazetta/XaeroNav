@@ -142,6 +142,7 @@ final class NavGraphGuide {
      * 15.6〜21.7秒 → 先出しで9.4〜13.5秒。窓全体が組み上がるまでの合計は2〜10%延びる。組み上がったガイドは先出し無しと同じ）。
      * 歩き通しの模型（全8地形36本）では、160で32本が先出し無しと同じ経路、溶岩の海の2本で描き変わりが1回ずつ増えただけ。
      * 128では目的地の側でも縁が近すぎ、地中始点で1.002→1.366倍・ネザーで最悪1.476倍に落ちた。
+     * 組む量を減らすときは半径ではなく、道に関わらないセクションを飛ばす（{@link NavGraph#refreshAhead}）。
      */
     private static final int AHEAD_RADIUS_SEVENTHS = 5;
 
@@ -604,15 +605,18 @@ final class NavGraphGuide {
         if (early != null && fresh) {
             int[] center = NavGraph.aheadCenter(at.getX(), at.getZ(), key.goal().getX(), key.goal().getZ(), window,
                     aheadRadius);
-            NavGraph.Refreshed ahead = current.refresh(view::forGraphBuild, center[0], center[1], aheadRadius, loaded,
-                    seeds, key.rides(), null, pool, workers, cancelled);
+            NavGraph.Refreshed ahead = current.refreshAhead(view::forGraphBuild, center[0], center[1], aheadRadius,
+                    loaded, seeds, key.rides(), at, pool, workers, cancelled);
             if (ahead == null) {
                 return null;
             }
             LOGGER.debug("XaeroNav: nav graph ahead of the player first (sections built={}, build {}ms, guide {}ms, "
                             + "radius {} around {},{})", ahead.sectionsBuilt(), ahead.buildMillis(),
                     ahead.field().buildMillis(), aheadRadius, center[0], center[1]);
-            early.accept(ahead.field());
+            // 絞ったせいで目的地の側へ繋がらなかった回は出さず、続けて組む窓全体を待つ
+            if (Double.isFinite(ahead.field().searchEstimate(at.getX(), at.getY(), at.getZ()))) {
+                early.accept(ahead.field());
+            }
         }
         return current.refresh(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, seeds, key.rides(), at,
                 pool, workers, cancelled);

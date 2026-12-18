@@ -21,6 +21,7 @@ import net.prason.xaeronav.pathfinding.navgraph.FarField;
 import net.prason.xaeronav.pathfinding.navgraph.LoadedArea;
 import net.prason.xaeronav.pathfinding.navgraph.NavGraph;
 import net.prason.xaeronav.pathfinding.navgraph.WindowField;
+import net.prason.xaeronav.pathfinding.navgraph.WindowRides;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.pathfinding.world.FakeCells;
 import net.prason.xaeronav.pathfinding.world.SearchBounds;
@@ -103,9 +104,9 @@ class NavGraphWalkBenchTest {
                     far = FarField.forwardOf(far, player.getX(), player.getY(), player.getZ());
                 }
                 CellSource window = new WindowedCells(cells, player, WINDOW);
-                NavGraph.Refreshed preview = graph.refresh(() -> window, center[0], center[1], FIRST_PREVIEW,
-                        LoadedArea.square(player.getX(), player.getZ(), WINDOW), far, ForkJoinPool.commonPool(),
-                        Math.max(1, cpus - 1), () -> false);
+                NavGraph.Refreshed preview = graph.refreshAhead(() -> window, center[0], center[1], FIRST_PREVIEW,
+                        LoadedArea.square(player.getX(), player.getZ(), WINDOW), far, WindowRides.NONE, player,
+                        ForkJoinPool.commonPool(), Math.max(1, cpus - 1), () -> false);
                 System.out.printf(Locale.ROOT, "  先出し %s 中心%d,%d 半径%d セクション%d 構築%dms ガイド%dms%n",
                         player.toShortString(), center[0], center[1], FIRST_PREVIEW, preview.sectionsBuilt(),
                         preview.buildMillis(), preview.field().buildMillis());
