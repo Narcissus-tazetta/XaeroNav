@@ -311,47 +311,50 @@ public final class VoxelTerrain {
         long[] sorted = floors.toLongArray();
         Arrays.sort(sorted);
         links = new int[kind.length];
-        for (long floor : sorted) {
-            int rx = (int) (floor >>> 40);
-            int rz = (int) ((floor >>> 16) & 0xFFFFFF);
-            int ry = (int) (floor & 0xFFFF);
-            int from = indexOfBlock(box.minX() + rx, box.minY() + ry, box.minZ() + rz);
+        // 床は列（rx, rzの昇順）ごとにまとまって並ぶ。隣の列も同じ順に出てくるので、向きごとに読む位置を覚えて前へ進めれば
+        // 探さずに済む。床ごとに二分探索すると、床が数百万ある広い箱では表を組む時間の大半を占める
+        int[] cursor = new int[9];
+        int columnEnd;
+        for (int at = 0; at < sorted.length; at = columnEnd) {
+            long column = sorted[at] >>> 16;
+            columnEnd = at + 1;
+            while (columnEnd < sorted.length && sorted[columnEnd] >>> 16 == column) {
+                columnEnd++;
+            }
+            int rx = (int) (column >>> 24);
+            int rz = (int) (column & 0xFFFFFF);
+            int direction = 0;
             for (int dx = -FLOOR_SAMPLE_BLOCKS; dx <= FLOOR_SAMPLE_BLOCKS; dx += FLOOR_SAMPLE_BLOCKS) {
                 for (int dz = -FLOOR_SAMPLE_BLOCKS; dz <= FLOOR_SAMPLE_BLOCKS; dz += FLOOR_SAMPLE_BLOCKS) {
+                    int slot = direction++;
                     int nx = rx + dx;
                     int nz = rz + dz;
                     if ((dx | dz) == 0 || nx < 0 || nz < 0) {
                         continue;
                     }
-                    long column = packFloor(nx, 0, nz);
-                    for (int at = firstAtOrAfter(sorted, column); at < sorted.length
-                            && sorted[at] >>> 16 == column >>> 16; at++) {
-                        int climb = (int) (sorted[at] & 0xFFFF) - ry;
-                        if (climb > MAX_SAMPLE_CLIMB_BLOCKS || -climb > MAX_SAMPLE_DROP_BLOCKS) {
-                            continue;
-                        }
-                        int to = indexOfBlock(box.minX() + nx, box.minY() + ry + climb, box.minZ() + nz);
-                        if (to != from) {
-                            links[from] |= directionBit(from, to);
+                    long neighbor = packFloor(nx, 0, nz) >>> 16;
+                    int first = cursor[slot];
+                    while (first < sorted.length && sorted[first] >>> 16 < neighbor) {
+                        first++;
+                    }
+                    cursor[slot] = first;
+                    for (int f = at; f < columnEnd; f++) {
+                        int ry = (int) (sorted[f] & 0xFFFF);
+                        int from = indexOfBlock(box.minX() + rx, box.minY() + ry, box.minZ() + rz);
+                        for (int n = first; n < sorted.length && sorted[n] >>> 16 == neighbor; n++) {
+                            int climb = (int) (sorted[n] & 0xFFFF) - ry;
+                            if (climb > MAX_SAMPLE_CLIMB_BLOCKS || -climb > MAX_SAMPLE_DROP_BLOCKS) {
+                                continue;
+                            }
+                            int to = indexOfBlock(box.minX() + nx, box.minY() + ry + climb, box.minZ() + nz);
+                            if (to != from) {
+                                links[from] |= directionBit(from, to);
+                            }
                         }
                     }
                 }
             }
         }
-    }
-
-    private static int firstAtOrAfter(long[] sorted, long key) {
-        int low = 0;
-        int high = sorted.length;
-        while (low < high) {
-            int mid = (low + high) >>> 1;
-            if (sorted[mid] < key) {
-                low = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        return low;
     }
 
     private int directionBit(int from, int to) {
