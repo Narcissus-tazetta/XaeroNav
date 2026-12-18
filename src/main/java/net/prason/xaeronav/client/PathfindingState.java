@@ -331,6 +331,8 @@ public final class PathfindingState {
     private volatile @Nullable BlockPos surfaceLegFailedAt;
     // 目的地が無いまま過ごしたtick数（warmUpWhenIdle）。クライアントスレッドだけが触る
     private int idleTicks;
+    // 前のtickに世界地図が開いていたか（prepareWhenMapOpens）。クライアントスレッドだけが触る
+    private boolean mapOpen;
     private static final int WARM_UP_IDLE_TICKS = 200;
     // 天井のある次元の3D粗層。目的地ごとに1つ組み、継ぎ足しにも使い回す
     private final NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
@@ -1211,6 +1213,18 @@ public final class PathfindingState {
         return shown != null && shown.mode() == PathMode.GOAL && shown.result().complete();
     }
 
+    /** 地図を開いたら、目的地が決まる前に周りを組み始める（{@link NavGraphGuide#prepare}）。 */
+    private void prepareWhenMapOpens() {
+        navGraphGuide.releaseWhenIdle();
+        Minecraft mc = Minecraft.getInstance();
+        boolean open = mc.level != null && mc.player != null && XaeroPresence.isWorldMap(ClientCompat.screen(mc));
+        if (open && !mapOpen && XaeroNavConfig.INSTANCE.costToGoGuideEnabled()) {
+            navGraphGuide.prepare(mc.level, mc.player, ClientCompat.renderDistance(mc.options) * 16,
+                    XaeroNavConfig.INSTANCE.movementOptions());
+        }
+        mapOpen = open;
+    }
+
     /**
      * 目的地が無いまま{@link #WARM_UP_IDLE_TICKS}過ごしたら、航法グラフの組み立てを1回だけ下準備する
      * （{@link NavGraphGuide#warmUp}）。ワールドに入った直後はチャンクの読み込みで忙しいので、少し待ってから。
@@ -1232,6 +1246,7 @@ public final class PathfindingState {
             BlockPos currentGoal = goal;
             if (currentGoal == null) {
                 prefetch.clear();
+                prepareWhenMapOpens();
                 warmUpWhenIdle();
                 return;
             }
@@ -1284,11 +1299,10 @@ public final class PathfindingState {
             // Xaeroの世界地図やインベントリを開いている間、プレイヤーは動けない。ここで止めないと
             // 地図を眺めているだけの間ずっと同じ入力に対する探索が走り続ける。
             if (ClientCompat.screen(mc) != null) {
-                if (awaitingNavGraph && prefetch.active()) {
-                    // 最初の計画の生成待ちは地図の上で始まることが多い（目的地を地図で決める）。閉じるまで止めると、
-                    // 届いた生成を組み込む手順が進まず、待ちの上限だけが過ぎる。生成待ちの判定（holdFirstPlan）より前の、
-                    // 3D粗層・航法グラフの組み上がり待ちも同じ——ここで止めると判定に一度も届かない
-                    recalculate("waiting for nether generation");
+                if (awaitingNavGraph) {
+                    // 目的地は地図の上で決めることが多い。閉じるまで止めると、航法グラフは組み上がっているのに線が出ず、
+                    // ネザーの生成待ちでは届いた生成を組み込む手順も進まないまま待ちの上限だけが過ぎる
+                    recalculate("waiting for nav graph");
                     return;
                 }
                 // 一度きりの再挑戦だけは通す。地図で目的地を指定してそのまま地図で経路を眺めるのは

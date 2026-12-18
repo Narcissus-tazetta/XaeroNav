@@ -41,10 +41,16 @@ public final class SectionMoves {
     public static final class Reads {
         final MemoCells memo;
         final ColumnScans scans;
+        /** 最後に組んだセクションの辺が、目的地の向きに依存するか。 */
+        private boolean goalDirected;
 
         private Reads(CellSource cells) {
             this.memo = new MemoCells(cells);
             this.scans = new ColumnScans(memo);
+        }
+
+        public boolean goalDirected() {
+            return goalDirected;
         }
     }
 
@@ -72,6 +78,7 @@ public final class SectionMoves {
     public static boolean build(Reads reads, int sectionX, int sectionY, int sectionZ, Mask mask, int goalX,
                                 int goalZ, Sink sink, BooleanSupplier cancelled) {
         CellSource cells = reads.memo;
+        reads.goalDirected = false;
         LongArrayList seeds = new LongArrayList();
         int minX = sectionX * SIZE;
         int minY = sectionY * SIZE;
@@ -105,6 +112,8 @@ public final class SectionMoves {
                     (float) ((submerged ? edgeCost * ActionCosts.SUBMERGED_TRAVEL_PENALTY : edgeCost)
                             + closure.edgeHazardPenalty(kind, tx, ty, tz)));
         });
-        return closure.exhaust(seeds.elements(), seeds.size(), goalX, goalZ, cancelled) >= 0;
+        boolean finished = closure.exhaust(seeds.elements(), seeds.size(), goalX, goalZ, cancelled) >= 0;
+        reads.goalDirected = closure.goalDirected;
+        return finished;
     }
 }

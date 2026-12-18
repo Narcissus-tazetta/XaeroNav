@@ -152,9 +152,74 @@ class WindowFieldTest {
     }
 
     @Test
-    void refusesToRetargetToAnotherColumn() {
-        NavGraph graph = new NavGraph(new BlockPos(54, FLOOR_Y + 1, 50), 48, 96);
-        assertThrows(IllegalArgumentException.class, () -> graph.retarget(new BlockPos(55, FLOOR_Y + 1, 50)));
+    void retargetingToAnotherColumnMatchesAFreshGraph() {
+        // 目的地が決まる前に組んだグラフと、前の目的地のグラフを、次の目的地へ引き継ぐ
+        FakeCells cells = world(true);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        NavGraph prepared = new NavGraph(new BlockPos(10, FLOOR_Y + 1, 50), cells.bounds().minY(), cells.bounds().maxY());
+        LoadedArea everything = LoadedArea.square(32, 32, 1 << 20);
+        assertTrue(prepared.prepare(() -> cells, 32, 32, 40, everything, null, 1, () -> false) > 0);
+        assertFalse(prepared.dependsOnGoal());
+        // 前の目的地のガイドを作った後でも、組み立て用の配列に残ったものが混ざらない
+        prepared.keepCrossEdges(true);
+        assertNotNull(prepared.field(32, 32, 40, FarField.UNKNOWN, () -> false));
+        prepared.retarget(goal);
+        assertEquals(0, prepared.missingSections(32, 32, 40, everything).length);
+        WindowField reused = prepared.field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        WindowField fresh = built(cells, goal, 32, 32, 40).field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        assertNotNull(reused);
+        assertNotNull(fresh);
+        for (int x = 0; x < 64; x += 3) {
+            for (int z = 0; z < 64; z += 3) {
+                assertEquals(fresh.estimate(x, FLOOR_Y + 1, z), reused.estimate(x, FLOOR_Y + 1, z), 1e-9,
+                        "(" + x + ", " + z + ")");
+            }
+        }
+    }
+
+    @Test
+    void retargetingRebuildsBridgesOverADeepShaft() {
+        // 落差を測る深さ（128）より深い縦穴の上の橋は、底があっても目的地の側へしか張られない
+        int top = 160;
+        FakeCells cells = FakeCells.empty(new SearchBounds(0, 0, 0, 63, 191, 15)).canPlaceBlocks(true)
+                .maxBridgeRunBlocks(96).maxVoidBridgeRunBlocks(96);
+        for (int x = 0; x < 64; x++) {
+            for (int z = 0; z < 16; z++) {
+                boolean shaft = x >= 28 && x < 36;
+                for (int y = 0; y <= (shaft ? 0 : top); y++) {
+                    cells.set(x, y, z, FakeCells.BEDROCK);
+                }
+            }
+        }
+        BlockPos start = new BlockPos(4, top + 1, 8);
+        BlockPos goal = new BlockPos(60, top + 1, 8);
+        NavGraph graph = built(cells, start, 32, 8, 40);
+        assertFalse(graph.dependsOnGoal());
+        graph.retarget(goal);
+        LoadedArea everything = LoadedArea.square(32, 8, 1 << 20);
+        long[] missing = graph.missingSections(32, 8, 40, everything);
+        assertTrue(missing.length > 0, "橋の向きが古いまま残っている");
+        assertTrue(graph.build(cells, missing, 0, missing.length, everything, () -> false));
+        WindowField reused = graph.field(32, 8, 40, FarField.UNKNOWN, () -> false);
+        WindowField fresh = built(cells, goal, 32, 8, 40).field(32, 8, 40, FarField.UNKNOWN, () -> false);
+        assertNotNull(reused);
+        assertNotNull(fresh);
+        assertTrue(Double.isFinite(fresh.exact(start.getX(), start.getY(), start.getZ())));
+        assertEquals(fresh.exact(start.getX(), start.getY(), start.getZ()),
+                reused.exact(start.getX(), start.getY(), start.getZ()), 1e-9);
+    }
+
+    @Test
+    void refusesToRetargetToAnotherColumnOverAVoid() {
+        FakeCells cells = FakeCells.empty(new SearchBounds(0, 48, 0, 63, 96, 63));
+        for (int x = 0; x < 8; x++) {
+            for (int z = 0; z < 64; z++) {
+                cells.set(x, FLOOR_Y, z, FakeCells.BEDROCK);
+            }
+        }
+        NavGraph graph = built(cells, new BlockPos(2, FLOOR_Y + 1, 50), 32, 32, 40);
+        assertTrue(graph.dependsOnGoal());
+        assertThrows(IllegalArgumentException.class, () -> graph.retarget(new BlockPos(5, FLOOR_Y + 1, 50)));
     }
 
     @Test

@@ -111,6 +111,13 @@ public final class NaturalColumns {
         return bits != null ? bits : scan(cells, chunkX, chunkZ, key);
     }
 
+    /** 底が抜けた列に当たったか。そこだけは辺が目的地の向きに依存する（奈落の上の橋は目的地へ近づく向きにしか張られない）。 */
+    private volatile boolean voidSeen;
+
+    boolean voidSeen() {
+        return voidSeen;
+    }
+
     /**
      * 下が奈落の列({@code x},{@code z})のうち、目的地へ向かう橋が通りうる高さのビット。底が埋まった列は溶岩の海だけを見る。
      *
@@ -126,6 +133,10 @@ public final class NaturalColumns {
     long[] bridgeCorridor(CellSource cells, int x, int z, int goalX, int goalZ, int reach, int lavaReach) {
         long[] corridor = new long[words];
         int voidBelow = voidBelow(cells, x, z);
+        if (voidBelow == 0) {
+            return lavaReach > 0 ? lavaCorridor(cells, x, z, lavaReach, corridor) : corridor;
+        }
+        voidSeen = true;
         if (voidBelow < 3) {
             return lavaReach > 0 ? lavaCorridor(cells, x, z, lavaReach, corridor) : corridor;
         }

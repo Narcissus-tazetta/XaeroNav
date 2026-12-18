@@ -424,6 +424,8 @@ public final class AStarPathfinder {
     private final double[] bestHeuristic = new double[bestSoFar.length];
 
     int goalX;
+    /** 目的地の向きで橋を選んだか（{@link BuildMoves#addBridge}）。立っていれば、拾った辺は目的地ごとに違う。 */
+    boolean goalDirected;
     private int goalY;
     int goalZ;
     // trueなら「y >= surfaceY のセルならどこでもゴール」として探索する（地上優先ナビ用）。

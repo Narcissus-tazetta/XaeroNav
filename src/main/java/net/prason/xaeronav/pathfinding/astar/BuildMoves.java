@@ -110,9 +110,12 @@ final class BuildMoves {
         //
         // 既知の穴: 奈落の上に浮いた障害物が真横への迂回を強いる地形では経路を失う。踏んだら、
         // 連続長が短いうちだけ全方位を許す、といった形で緩めること
-        if (voidBelow && Math.abs(x - owner.goalX) + Math.abs(z - owner.goalZ)
-                >= Math.abs(from.x - owner.goalX) + Math.abs(from.z - owner.goalZ)) {
-            return;
+        if (voidBelow) {
+            owner.goalDirected = true;
+            if (Math.abs(x - owner.goalX) + Math.abs(z - owner.goalZ)
+                    >= Math.abs(from.x - owner.goalX) + Math.abs(from.z - owner.goalZ)) {
+                return;
+            }
         }
         boolean lavaNearby = overLava || lavaFarBelow || hasAdjacentLava(x, y - 1, z);
         if (lavaNearby && !owner.view.lavaBridgingEnabled()) {

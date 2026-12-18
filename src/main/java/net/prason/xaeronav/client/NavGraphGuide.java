@@ -155,6 +155,12 @@ final class NavGraphGuide {
     /** 温めの並列度。ワールドに入った直後はチャンクの読み込みと描画で忙しいので、全力では組まない。 */
     private static final int WARM_UP_WORKERS = 2;
 
+    /** 目的地が無くなってから（地図を開いてから）この間はグラフを残す。置き直しと、地図を閉じてからの指定に間に合う長さ。 */
+    private static final long KEEP_IDLE_MILLIS = 30_000L;
+
+    /** {@link #releaseWhenIdle}がグラフを手放す時刻。0なら手放し済み。メインスレッドだけが触る。 */
+    private long releaseAtMillis;
+
     /** 温めたか。温まったコードはワールドを移っても残るので、1回のゲームにつき1回で足りる。 */
     private static final AtomicBoolean WARMED_UP = new AtomicBoolean();
 
@@ -184,18 +190,27 @@ final class NavGraphGuide {
     /** @param floored 航法グラフの下端をプレイヤーと目的地の高さで切るか（{@link NavGraph#floorBelow}） */
     /**
      * @param rides トロッコの手の材料。辺には効かない（{@link #sameEdges}）が、変わったらガイドを組み直す
+     * @param levelId  ワールドの見分け。同じ次元名の別のワールドへ入り直したとき、残しておいたグラフを使わない
      * @param learning 窓の外の推定の覚え方（{@link Far#learning}）。辺には効かないが、変わったら古い窓は使わない——
      *                 ネザーの先読み生成を案内の途中で切り替えると、倍率と覚え方の違う窓のまま縁で終える探索が走る
      */
-    private record Key(ResourceKey<Level> dimension, BlockPos goal, MovementOptions options, boolean canPlaceBlocks,
-                       int window, int minY, int maxY, boolean floored, WindowRides rides, LearnedFar.Mode learning) {
+    private record Key(int levelId, ResourceKey<Level> dimension, BlockPos goal, MovementOptions options,
+                       boolean canPlaceBlocks, int window, int minY, int maxY, boolean floored,
+                       WindowRides rides, LearnedFar.Mode learning) {
 
-        /** 辺が同じになるか。目的地の高さは辺に効かない（{@link NavGraph#retarget}）。 */
-        boolean sameEdges(@Nullable Key other) {
-            return other != null && dimension.equals(other.dimension) && goal.getX() == other.goal.getX()
-                    && goal.getZ() == other.goal.getZ() && options.equals(other.options)
+        /**
+         * {@code other}で組んだ{@code graph}の辺がこの条件でも同じになるか。目的地の高さは辺に効かず、列は奈落に当たった
+         * グラフでだけ効く（{@link NavGraph#dependsOnGoal}）。
+         */
+        boolean sameEdges(@Nullable Key other, NavGraph graph) {
+            return other != null && levelId == other.levelId && dimension.equals(other.dimension)
+                    && (sameColumn(other) || !graph.dependsOnGoal()) && options.equals(other.options)
                     && canPlaceBlocks == other.canPlaceBlocks && window == other.window && minY == other.minY
                     && maxY == other.maxY;
+        }
+
+        boolean sameColumn(Key other) {
+            return goal.getX() == other.goal.getX() && goal.getZ() == other.goal.getZ();
         }
     }
 
@@ -289,19 +304,8 @@ final class NavGraphGuide {
     @Nullable WindowField forGoal(Level level, Player player, BlockPos goal, int renderRadius, MovementOptions options,
                                   @Nullable Far far, WindowRides rides) {
         BlockPos at = player.blockPosition();
-        int window = window(renderRadius);
-        int minY = GameCompat.minBuildHeight(level);
-        int maxY = GameCompat.maxBuildHeight(level) - 1;
-        int logicalTop = minY + level.dimensionType().logicalHeight() - 1;
-        if (level.dimensionType().hasCeiling() && at.getY() <= logicalTop && goal.getY() <= logicalTop) {
-            // ネザーの岩盤の天井より上は、下から掘って入れない（岩盤は掘れない）。そこを組むと窓のセクションが倍になり、
-            // 天井の上の平らな岩盤一面がノードになる（実機: 7,056セクション・初回構築7.2秒）
-            maxY = logicalTop;
-        }
-        // ネザーは通路が縦に積まれていて下の層を通る経路が普通にある。エンドはもともと島だけでノードが少ない
-        boolean floored = !level.dimensionType().hasCeiling() && level.dimension() != Level.END;
-        Key key = new Key(level.dimension(), goal, options, canPlaceBlocks(player, options), window, minY, maxY,
-                floored, rides, far == null ? LearnedFar.Mode.NONE : far.learning());
+        Key key = key(level, player, at, goal, renderRadius, options, rides,
+                far == null ? LearnedFar.Mode.NONE : far.learning());
         RoutingMode mode = XaeroNavConfig.INSTANCE.routingMode().resolved();
         Built current = built;
         boolean usable = current != null && current.key().equals(key);
@@ -320,6 +324,23 @@ final class NavGraphGuide {
             start(level, player, key, at, far, mode);
         }
         return usable ? current.field() : null;
+    }
+
+    private static Key key(Level level, Player player, BlockPos at, BlockPos goal, int renderRadius,
+                           MovementOptions options, WindowRides rides, LearnedFar.Mode learning) {
+        int window = window(renderRadius);
+        int minY = GameCompat.minBuildHeight(level);
+        int maxY = GameCompat.maxBuildHeight(level) - 1;
+        int logicalTop = minY + level.dimensionType().logicalHeight() - 1;
+        if (level.dimensionType().hasCeiling() && at.getY() <= logicalTop && goal.getY() <= logicalTop) {
+            // ネザーの岩盤の天井より上は、下から掘って入れない（岩盤は掘れない）。そこを組むと窓のセクションが倍になり、
+            // 天井の上の平らな岩盤一面がノードになる（実機: 7,056セクション・初回構築7.2秒）
+            maxY = logicalTop;
+        }
+        // ネザーは通路が縦に積まれていて下の層を通る経路が普通にある。エンドはもともと島だけでノードが少ない
+        boolean floored = !level.dimensionType().hasCeiling() && level.dimension() != Level.END;
+        return new Key(System.identityHashCode(level), level.dimension(), goal, options,
+                canPlaceBlocks(player, options), window, minY, maxY, floored, rides, learning);
     }
 
     /**
@@ -552,8 +573,10 @@ final class NavGraphGuide {
                                                  @Nullable Far farMap, boolean invalidateAround, int workers,
                                                  BooleanSupplier cancelled, @Nullable Consumer<WindowField> early) {
         NavGraph current = graph;
-        boolean fresh = current == null || !key.sameEdges(graphKey);
-        if (fresh) {
+        boolean reusable = current != null && key.sameEdges(graphKey, current);
+        // この目的地で最初の組み立てか。別の目的地や目的地が決まる前に組んだグラフ（prepare）を引き継いだ回も含む
+        boolean fresh = !reusable || !key.sameColumn(graphKey);
+        if (!reusable) {
             // 条件が変わったグラフを残して差分で組み直すことはできない（辺そのものが条件に依存する）
             current = new NavGraph(key.goal(), minY, maxY);
             graph = current;
@@ -565,6 +588,9 @@ final class NavGraphGuide {
             learned.clear();
         } else if (!key.equals(graphKey)) {
             current.retarget(key.goal());
+            if (fresh) {
+                farScale.reset();
+            }
             graphKey = key;
             far = FarField.UNKNOWN;
             farSource = null;
@@ -634,8 +660,12 @@ final class NavGraphGuide {
         logGate.reset();
     }
 
-    /** 目的地が変わった・案内を止めた。組みかけは打ち切り、覚えていたグラフも手放す。 */
+    /**
+     * 目的地が変わった・案内を止めた。組みかけは打ち切る。グラフは次の目的地で使い回せるよう{@link #KEEP_IDLE_MILLIS}だけ残す
+     * （{@link #releaseWhenIdle}）。
+     */
     void clear() {
+        releaseAtMillis = MonotonicTime.millis() + KEEP_IDLE_MILLIS;
         generation.incrementAndGet();
         built = null;
         building = false;
@@ -648,9 +678,61 @@ final class NavGraphGuide {
         logGate.reset();
         coordinator.execute(() -> {
             load.flush(MonotonicTime.millis());
-            forgetGraph();
             farScale.reset();
         });
+    }
+
+    /**
+     * 目的地が決まる前に、プレイヤーの周りのセクションを組んでおく。地図を開いたら目的地を決めることが多いので、決まってから
+     * 組み始めるより最初の線が早く出る。目的地が決まれば打ち切られ、組み終えた分は{@link #refresh}が引き継ぐ。
+     * <b>メインスレッドから呼ぶこと。</b>
+     */
+    void prepare(Level level, Player player, int renderRadius, MovementOptions options) {
+        // エンドの辺は目的地の向きに依存するので、先に組んでも使えない
+        if (building || level.dimension() == Level.END || failedRecently()) {
+            return;
+        }
+        BlockPos at = player.blockPosition();
+        Key key = key(level, player, at, at, renderRadius, options, WindowRides.NONE, LearnedFar.Mode.NONE);
+        int window = key.window();
+        ChunkView view = ChunkView.capture(level, player, new SearchBounds(at.getX() - window, key.minY(),
+                at.getZ() - window, at.getX() + window, key.maxY(), at.getZ() + window), options);
+        LoadedArea loaded = LoadedArea.chunks(at.getX(), at.getZ(), window, view::chunkLoaded);
+        int workers = rebuildWorkers(XaeroNavConfig.INSTANCE.routingMode());
+        releaseAtMillis = MonotonicTime.millis() + KEEP_IDLE_MILLIS;
+        WARMED_UP.set(true);
+        long myGeneration = generation.incrementAndGet();
+        CompletableFuture.runAsync(() -> {
+                    NavGraph current = graph;
+                    if (current == null || !key.sameEdges(graphKey, current)) {
+                        current = new NavGraph(at, key.minY(), key.maxY());
+                        graph = current;
+                        graphKey = key;
+                    }
+                    if (key.floored()) {
+                        current.floorBelow(at.getY());
+                    }
+                    long began = MonotonicTime.millis();
+                    int built = current.prepare(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, pool, workers,
+                            () -> generation.get() != myGeneration);
+                    LOGGER.debug("XaeroNav: nav graph prepared before a goal is set ({}ms, {})",
+                            MonotonicTime.millis() - began, built < 0 ? "stopped" : "sections=" + built);
+                }, coordinator)
+                .whenComplete((ignored, error) -> {
+                    if (error != null) {
+                        LOGGER.warn("XaeroNav: preparing the nav graph failed (navigation is unaffected)", error);
+                        coordinator.execute(this::forgetGraph);
+                    }
+                });
+    }
+
+    /** 目的地が無い間、毎tick呼ぶ。残しておいたグラフが使われないまま時間が経ったら手放す。 */
+    void releaseWhenIdle() {
+        if (releaseAtMillis != 0L && MonotonicTime.millis() >= releaseAtMillis) {
+            releaseAtMillis = 0L;
+            generation.incrementAndGet();
+            coordinator.execute(this::forgetGraph);
+        }
     }
 
     /**

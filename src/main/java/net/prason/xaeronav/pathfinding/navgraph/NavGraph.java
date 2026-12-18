@@ -1,5 +1,6 @@
 package net.prason.xaeronav.pathfinding.navgraph;
 
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
@@ -49,6 +50,12 @@ public final class NavGraph {
      */
     private final ConcurrentHashMap<Long, Integer> provisional = new ConcurrentHashMap<>();
 
+    /**
+     * 辺が目的地の向きに依存するセクション。深い縦穴（{@code ColumnScans#SCAN_DEPTH}超）の上の橋も奈落と同じく目的地の側へしか
+     * 張られないので、奈落の無い次元にもわずかにある。捨てたセクションの鍵が残っていてもよい。
+     */
+    private final Set<Long> goalDirected = ConcurrentHashMap.newKeySet();
+
     /** セクションの外を読む幅（ブロック）。殻の水平幅と、移動が隣のセルを読む数ブロック。 */
     static final int READ_MARGIN = SectionShell.HORIZONTAL + 4;
 
@@ -96,14 +103,27 @@ public final class NavGraph {
         return lowSectionY;
     }
 
+    /** 殻が目的地の列に依存するか（奈落に当たった）。当たっていなければ、別の目的地へ引き継げる（{@link #retarget}）。 */
+    public boolean dependsOnGoal() {
+        return naturals.voidSeen();
+    }
+
     /**
-     * 同じ列の中で目的地の高さだけ差し替える。組んだセクションはそのまま使える。{@link #build}・{@link #refresh}と
-     * 並行に呼ばないこと。
+     * 目的地を差し替える。組んだセクションは使い回す（列が変わったら{@link #goalDirected}だけ捨てる）。
+     * 列まで変えてよいのは{@link #dependsOnGoal}が偽のときだけ。
+     * {@link #build}・{@link #refresh}と並行に呼ばないこと。
      */
     public void retarget(BlockPos goal) {
         if (goal.getX() != this.goal.getX() || goal.getZ() != this.goal.getZ()) {
-            throw new IllegalArgumentException("Goal column differs: " + this.goal.toShortString() + " → "
-                    + goal.toShortString());
+            if (dependsOnGoal()) {
+                throw new IllegalArgumentException("Goal column differs: " + this.goal.toShortString() + " → "
+                        + goal.toShortString());
+            }
+            for (Long key : goalDirected) {
+                sections.remove(key);
+                provisional.remove(key);
+            }
+            goalDirected.clear();
         }
         this.goal = goal.immutable();
     }
@@ -177,6 +197,9 @@ public final class NavGraph {
                 return false;
             }
             sections.put(key, edges);
+            if (reads.goalDirected()) {
+                goalDirected.add(key);
+            }
             int readable = readableColumns(sx, sz, loaded);
             if (readable >= FULLY_READABLE) {
                 provisional.remove(key);
@@ -361,13 +384,39 @@ public final class NavGraph {
         return refresh(views, centerX, centerZ, radius, loaded, far, rides, player, true, pool, workers, cancelled);
     }
 
+    /**
+     * 目的地が決まる前に、窓のセクションだけを近い列から組む。ガイドは作らない。
+     *
+     * @return 組んだ数。打ち切られたら負（組み終えたセクションは覚えている）
+     */
+    public int prepare(Supplier<CellSource> views, int centerX, int centerZ, int radius, LoadedArea loaded,
+                       @Nullable Executor pool, int workers, BooleanSupplier cancelled) {
+        naturals.forgetIncomplete();
+        retainWithin(centerX, centerZ, radius + RETAIN_MARGIN);
+        LongArrayList missing = new LongArrayList(missingSections(centerX, centerZ, radius, loaded));
+        // 安定な並べ替えなので、同じ列のセクションは並んだまま（殻は列ごとに使い回す）
+        missing.sort((a, b) -> Long.compare(distanceSq(a, centerX, centerZ), distanceSq(b, centerX, centerZ)));
+        long[] keys = missing.toLongArray();
+        return new Parallel(pool, workers).forEach(keys.length, SECTIONS_PER_VIEW, cancelled,
+                (from, to) -> build(views.get(), keys, from, to, loaded, cancelled)) ? keys.length : -1;
+    }
+
+    private static long distanceSq(long key, int x, int z) {
+        long dx = BlockPos.getX(key) * SectionMoves.SIZE + SectionMoves.SIZE / 2 - x;
+        long dz = BlockPos.getZ(key) * SectionMoves.SIZE + SectionMoves.SIZE / 2 - z;
+        return dx * dx + dz * dz;
+    }
+
     private @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
                                         LoadedArea loaded, FarField far, WindowRides rides, @Nullable BlockPos anchor,
                                         boolean ahead, @Nullable Executor pool, int workers,
                                         BooleanSupplier cancelled) {
         long began = MonotonicTime.millis();
         naturals.forgetIncomplete();
-        retainWithin(centerX, centerZ, radius + RETAIN_MARGIN);
+        // 先に出す小さい窓の外にも、続けて組む窓全体で使うセクションが残っている（目的地が決まる前に組んだもの）
+        if (!ahead) {
+            retainWithin(centerX, centerZ, radius + RETAIN_MARGIN);
+        }
         LongOpenHashSet skipped = new LongOpenHashSet();
         long[] all = missingSections(centerX, centerZ, radius, loaded);
         // 線路を走る手は疾走より速く、直線の下限が成り立たない

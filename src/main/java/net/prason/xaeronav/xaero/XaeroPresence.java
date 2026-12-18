@@ -25,6 +25,11 @@ public final class XaeroPresence {
         return ModPresence.isLoaded(WORLD_MAP_MOD_ID);
     }
 
+    /** {@code screen}がXaeroの世界地図か。クラスを参照すると未導入の環境で落ちるので、名前で見る。 */
+    public static boolean isWorldMap(Object screen) {
+        return screen != null && screen.getClass().getName().equals("xaero.map.gui.GuiMap");
+    }
+
     /** ミニマップ側。地図データは世界地図が持つので、こちらはウェイポイントを置けるかの判定にだけ使う。 */
     public static boolean minimapPresent() {
         return ModPresence.isLoaded(MINIMAP_MOD_ID);
