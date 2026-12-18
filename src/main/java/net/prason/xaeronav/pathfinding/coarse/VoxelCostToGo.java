@@ -1,8 +1,7 @@
 package net.prason.xaeronav.pathfinding.coarse;
 
+import it.unimi.dsi.fastutil.doubles.DoubleHeapIndirectPriorityQueue;
 import java.util.Arrays;
-import java.util.Comparator;
-import java.util.PriorityQueue;
 import java.util.function.BooleanSupplier;
 
 import net.minecraft.core.BlockPos;
@@ -94,11 +93,6 @@ public final class VoxelCostToGo implements CostToGo {
 
     private static final int ANCHOR_HORIZONTAL_BLOCKS = 16;
 
-    // 優先度キューの鍵は投入後に変わってはいけない。cost[]を経由して比べると、後の緩和が
-    // ヒープの順序を壊したまま優先度だけ変える
-    private record Entry(int index, double cost) {
-    }
-
     private final VoxelTerrain terrain;
     private final double[] cost;
     private final double slack;
@@ -130,8 +124,9 @@ public final class VoxelCostToGo implements CostToGo {
         Arrays.fill(cost, Double.POSITIVE_INFINITY);
         cost[goalIndex] = 0.0;
         boolean[] closed = new boolean[cost.length];
-        PriorityQueue<Entry> open = new PriorityQueue<>(Comparator.comparingDouble(Entry::cost));
-        open.add(new Entry(goalIndex, 0.0));
+        // cost[]を鍵に直接並べる。値を下げたら必ずchangedで並べ直す（黙って書き換えるとヒープの順序が壊れる）
+        DoubleHeapIndirectPriorityQueue open = new DoubleHeapIndirectPriorityQueue(cost, 1024);
+        open.enqueue(goalIndex);
         int nx = terrain.nx();
         int ny = terrain.ny();
         int nz = terrain.nz();
@@ -141,11 +136,7 @@ public final class VoxelCostToGo implements CostToGo {
             if (cancelled.getAsBoolean()) {
                 return null;
             }
-            Entry entry = open.poll();
-            int current = entry.index();
-            if (closed[current] || entry.cost() != cost[current]) {
-                continue;
-            }
+            int current = open.dequeue();
             closed[current] = true;
             reached++;
             int i = terrain.cellX(current);
@@ -179,7 +170,11 @@ public final class VoxelCostToGo implements CostToGo {
                         double next = cost[current] + blocks * rate;
                         if (next < cost[neighbor]) {
                             cost[neighbor] = next;
-                            open.add(new Entry(neighbor, next));
+                            if (open.contains(neighbor)) {
+                                open.changed(neighbor);
+                            } else {
+                                open.enqueue(neighbor);
+                            }
                         }
                     }
                 }
