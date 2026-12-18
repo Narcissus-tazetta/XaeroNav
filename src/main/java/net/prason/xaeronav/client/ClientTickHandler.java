@@ -8,6 +8,7 @@ import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.server.MinecraftServer;
 import net.prason.xaeronav.diorama.DioramaPresence;
 import net.prason.xaeronav.XaeroNav;
 import net.prason.xaeronav.platform.ModPresence;
@@ -76,6 +77,11 @@ public final class ClientTickHandler {
         PathfindingState.INSTANCE.clear();
         TransitGuide.INSTANCE.onLoggingOut();
         RailMemory.INSTANCE.onLoggingOut();
+    }
+
+    /** 統合サーバーのスレッドで、ワールドを閉じる処理に入る直前に呼ばれる。 */
+    public void onServerStopping(MinecraftServer server) {
+        PathfindingState.INSTANCE.onServerStopping(server);
     }
 
     public void onLoggingIn(LocalPlayer player) {

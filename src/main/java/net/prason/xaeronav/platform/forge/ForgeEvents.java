@@ -24,6 +24,9 @@ import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraft.client.Minecraft;
 ^///?}
 import net.minecraftforge.event.TickEvent;
+//? if >=1.21 {
+import net.minecraftforge.event.server.ServerStoppingEvent;
+//?}
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.prason.xaeronav.client.ClientCompat;
 import net.prason.xaeronav.client.NavCommandSink;
@@ -116,6 +119,13 @@ public final class ForgeEvents {
     ) {
         XaeroNavClient.TICK_HANDLER.onLoggingOut();
     }
+
+    //? if >=1.21 {
+    @SubscribeEvent
+    public void onServerStopping(ServerStoppingEvent event) {
+        XaeroNavClient.TICK_HANDLER.onServerStopping(event.getServer());
+    }
+    //?}
 
     //? if >=1.17 {
     @SubscribeEvent

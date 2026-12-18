@@ -17,6 +17,9 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+//? if >=1.21 {
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+//?}
 import net.prason.xaeronav.client.NavCommandSink;
 import net.prason.xaeronav.client.XaeroNavClient;
 import net.prason.xaeronav.client.XaeroNavCommands;
@@ -76,6 +79,13 @@ public final class NeoForgeEvents {
     public void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         XaeroNavClient.TICK_HANDLER.onLoggingOut();
     }
+
+    //? if >=1.21 {
+    @SubscribeEvent
+    public void onServerStopping(ServerStoppingEvent event) {
+        XaeroNavClient.TICK_HANDLER.onServerStopping(event.getServer());
+    }
+    //?}
 
     @SubscribeEvent
     public void onRegisterCommands(RegisterClientCommandsEvent event) {

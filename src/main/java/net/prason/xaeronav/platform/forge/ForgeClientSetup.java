@@ -22,6 +22,7 @@ import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.client.event.RegisterClientCommandsEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.prason.xaeronav.XaeroNav;
@@ -62,6 +63,7 @@ final class ForgeClientSetup {
         ClientPlayerNetworkEvent.LoggingIn.BUS.addListener(
                 event -> XaeroNavClient.TICK_HANDLER.onLoggingIn(event.getPlayer()));
         ClientPlayerNetworkEvent.LoggingOut.BUS.addListener(event -> XaeroNavClient.TICK_HANDLER.onLoggingOut());
+        ServerStoppingEvent.BUS.addListener(event -> XaeroNavClient.TICK_HANDLER.onServerStopping(event.getServer()));
         RegisterClientCommandsEvent.BUS.addListener(event -> event.getDispatcher().register(
                 XaeroNavCommands.<CommandSourceStack>tree(ctx -> sink(ctx.getSource()), BlockPosArgument::getBlockPos)));
     }

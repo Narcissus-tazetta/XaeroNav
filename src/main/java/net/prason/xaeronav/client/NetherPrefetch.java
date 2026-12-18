@@ -13,9 +13,11 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.TicketType;
@@ -73,6 +75,10 @@ final class NetherPrefetch {
     private static final int SCANS_PER_POLL = 8;
     /** 頼む順を並べ直す移動量。四角の中心がこれだけ動いたら並べ直す。 */
     private static final int REORDER_MOVE_BLOCKS = 16;
+    /** 届く前に札を外したチャンクの生成が、まだ動いているかもしれない時間。 */
+    private static final long UNWIND_MILLIS = 5_000L;
+    /** ワールドを閉じるとき、頼んだ生成が終わるのを待つ上限。 */
+    private static final long SETTLE_MILLIS = 10_000L;
     private static final int SAMPLE_STEP = VoxelTerrain.FLOOR_SAMPLE_BLOCKS;
     /** 床として数える頭上の空き。1マスの隙間は立てない（bench {@code genHeadroom=2}）。 */
     private static final int HEADROOM = 2;
@@ -110,6 +116,11 @@ final class NetherPrefetch {
         final LongOpenHashSet waiting = new LongOpenHashSet();
         final Long2LongOpenHashMap since = new Long2LongOpenHashMap();
     }
+
+    /** サーバースレッドだけが触る。{@link #request}が最後に札を付けた先。 */
+    private ServerSide requested = new ServerSide();
+    /** サーバースレッドだけが触る。{@code FULL}に届く前に札を外したチャンクと、その時刻。 */
+    private final Long2LongOpenHashMap abandoned = new Long2LongOpenHashMap();
 
     private final ConcurrentLinkedQueue<Arrived> arrived = new ConcurrentLinkedQueue<>();
     private final AtomicLong serial = new AtomicLong();
@@ -420,12 +431,14 @@ final class NetherPrefetch {
     private void request(IntegratedServer running, ServerSide side, long mySerial, long chunk) {
         running.execute(() -> {
             ServerLevel nether = running.getLevel(Level.NETHER);
-            if (nether == null) {
+            // 閉じている最中のサーバーも残った列を流す。そこで札を付けると、settleで終わらせた生成がまた始まる
+            if (nether == null || !running.isRunning()) {
                 arrived.add(new Arrived(mySerial, chunk, null));
                 return;
             }
             ChunkPos pos = new ChunkPos(PackedXZ.x(chunk), PackedXZ.z(chunk));
             addTicket(nether.getChunkSource(), pos);
+            requested = side;
             side.waiting.add(chunk);
             side.since.put(chunk, MonotonicTime.millis());
         });
@@ -458,6 +471,7 @@ final class NetherPrefetch {
                 LOGGER.debug("XaeroNav: gave up generating nether chunk {},{}", x, z);
                 arrived.add(new Arrived(mySerial, chunk, null));
                 finished.add(chunk);
+                abandoned.put(chunk, now);
             }
         }
         for (long chunk : finished) {
@@ -467,18 +481,69 @@ final class NetherPrefetch {
         }
     }
 
-    private static void releaseAll(IntegratedServer running, ServerSide side) {
+    private void releaseAll(IntegratedServer running, ServerSide side) {
         ServerLevel nether = running.getLevel(Level.NETHER);
         if (nether == null) {
             return;
         }
+        long now = MonotonicTime.millis();
+        abandoned.values().removeIf((long at) -> now - at > UNWIND_MILLIS);
         LongIterator waiting = side.waiting.iterator();
         while (waiting.hasNext()) {
             long chunk = waiting.nextLong();
+            abandoned.put(chunk, now);
             removeTicket(nether.getChunkSource(), new ChunkPos(PackedXZ.x(chunk), PackedXZ.z(chunk)));
         }
         side.waiting.clear();
         side.since.clear();
+    }
+
+    /**
+     * サーバースレッドで、ワールドを閉じる処理に入る直前に1度。頼んだ生成を終わらせてから保存へ渡す。
+     *
+     * <p>1.21以降のバニラは、降ろしかけたチャンクが隣の生成のために呼び戻されると、降ろす処理を「生成が終わるまで
+     * 積み直す」形で残す。普段は1tickの時間で打ち切られるが、閉じるときの{@code ChunkMap#processUnloads}には打ち切りが
+     * 無い。生成はサーバースレッドの番を待ち、サーバースレッドは積み直しを回し続けて、「ワールドを保存中」のまま
+     * 止まる（実機のスレッドダンプで確認）。先読みは札の付け外しを続けるので、この形を作りやすい。
+     */
+    void settle(MinecraftServer stopping) {
+        ServerLevel nether = stopping.getLevel(Level.NETHER);
+        long began = MonotonicTime.millis();
+        LongOpenHashSet unfinished = new LongOpenHashSet(requested.waiting);
+        abandoned.long2LongEntrySet().forEach(entry -> {
+            if (began - entry.getLongValue() <= UNWIND_MILLIS) {
+                unfinished.add(entry.getLongKey());
+            }
+        });
+        requested = new ServerSide();
+        abandoned.clear();
+        if (nether == null || unfinished.isEmpty()) {
+            return;
+        }
+        ServerChunkCache cache = nether.getChunkSource();
+        int asked = unfinished.size();
+        long[] tickets = unfinished.toLongArray();
+        for (long chunk : tickets) {
+            // 札が残っているチャンクには重ねても1枚のまま
+            addTicket(cache, new ChunkPos(PackedXZ.x(chunk), PackedXZ.z(chunk)));
+        }
+        while (!unfinished.isEmpty() && MonotonicTime.millis() - began < SETTLE_MILLIS) {
+            if (cache.pollTask()) {
+                continue;
+            }
+            unfinished.removeIf((long chunk) -> cache.getChunkNow(PackedXZ.x(chunk), PackedXZ.z(chunk)) != null);
+            LockSupport.parkNanos(1_000_000L);
+        }
+        for (long chunk : tickets) {
+            removeTicket(cache, new ChunkPos(PackedXZ.x(chunk), PackedXZ.z(chunk)));
+        }
+        if (unfinished.isEmpty()) {
+            LOGGER.debug("XaeroNav: finished generating {} nether chunks before the world closes ({}ms)", asked,
+                    MonotonicTime.millis() - began);
+        } else {
+            LOGGER.warn("XaeroNav: {} of {} nether chunks were still generating when the world closed", unfinished.size(),
+                    asked);
+        }
     }
 
     private static void addTicket(ServerChunkCache cache, ChunkPos pos) {

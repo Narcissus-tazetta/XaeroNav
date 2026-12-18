@@ -18,6 +18,9 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 //?}
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+//? if >=1.21 {
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+//?}
 //? if >=1.21.9 {
 /^import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 //? if >=26.1 {
@@ -68,6 +71,9 @@ public final class FabricEntry implements ClientModInitializer {
                 (handler, sender, client) -> XaeroNavClient.TICK_HANDLER.onLoggingIn(client.player));
         ClientPlayConnectionEvents.DISCONNECT.register(
                 (handler, client) -> XaeroNavClient.TICK_HANDLER.onLoggingOut());
+        //? if >=1.21 {
+        ServerLifecycleEvents.SERVER_STOPPING.register(XaeroNavClient.TICK_HANDLER::onServerStopping);
+        //?}
 
         //? if >=1.21.9 {
         /^// 半透明の地形まで描き終えた後。以前のAFTER_TRANSLUCENTに当たる。1.21.10のjarは1.21.9でも使うが、1.21.9のFabric APIには

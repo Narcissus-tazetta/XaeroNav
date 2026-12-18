@@ -17,6 +17,7 @@ import org.apache.logging.log4j.LogManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -981,6 +982,11 @@ public final class PathfindingState {
         detourOrigin = null;
         legPreview.clear();
         resetLeg();
+    }
+
+    /** 統合サーバーのスレッドで、ワールドを閉じる処理に入る直前に呼ぶ。 */
+    void onServerStopping(MinecraftServer server) {
+        prefetch.settle(server);
     }
 
     private void resetLeg() {
