@@ -8,9 +8,13 @@ import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import it.unimi.dsi.fastutil.longs.LongSets;
 
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.SectionMoves;
+import net.prason.xaeronav.pathfinding.cost.ActionCosts;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.util.MonotonicTime;
 
@@ -258,6 +262,63 @@ public final class NavGraph {
         return new int[] {x + (int) Math.round(dx * shift), z + (int) Math.round(dz * shift)};
     }
 
+    /**
+     * {@link #refreshAhead}で、プレイヤーの推定の残りよりこれ（tick）を超えて高くつく所のセクションを飛ばす。
+     *
+     * <p>500では歩き通しの模型（全8地形32本）が絞らない先出しとすべて同じ経路になった。200では溶岩の海で描き変わりが
+     * 3→6回に増え、900では組むセクションが増えて5コアで1秒を切らない。
+     */
+    private static final double AHEAD_SLACK_TICKS = 500.0;
+
+    /** 推定が粗くて当てにならないので、プレイヤーと目的地からこの距離（ブロック）の中のセクションは必ず組む。 */
+    private static final double AHEAD_KEEP_BLOCKS = 48.0;
+
+    /**
+     * {@code keys}のうち、そこを通っても「プレイヤーからの直線を疾走＋目的地までの推定」がプレイヤーの推定の残り＋
+     * {@link #AHEAD_SLACK_TICKS}に収まるもの。残りは{@code skipped}へ入れる。プレイヤーの所の推定が無ければ絞らない。
+     */
+    private long[] worthwhile(long[] keys, FarField far, BlockPos player, LongSet skipped) {
+        double left = Double.POSITIVE_INFINITY;
+        for (int dy = -4; dy <= 4; dy += 4) {
+            left = Math.min(left, far.at(player.getX(), player.getY() + dy, player.getZ()));
+        }
+        if (!Double.isFinite(left)) {
+            return keys;
+        }
+        double limit = left + AHEAD_SLACK_TICKS;
+        LongArrayList kept = new LongArrayList();
+        for (long key : keys) {
+            int x = BlockPos.getX(key) * SectionMoves.SIZE;
+            int y = BlockPos.getY(key) * SectionMoves.SIZE;
+            int z = BlockPos.getZ(key) * SectionMoves.SIZE;
+            if (near(x, z, player) || near(x, z, goal) || cheapestThrough(x, y, z, far, player) <= limit) {
+                kept.add(key);
+            } else {
+                skipped.add(key);
+            }
+        }
+        return kept.toLongArray();
+    }
+
+    /** 角が{@code (x, z)}のセクションの中心が{@code at}の近くか。 */
+    private static boolean near(int x, int z, BlockPos at) {
+        int half = SectionMoves.SIZE / 2;
+        return Math.hypot(x + half - at.getX(), z + half - at.getZ()) <= AHEAD_KEEP_BLOCKS;
+    }
+
+    /** セクションの8つの代表点で見た、{@code player}からそこを通って目的地へ行く値段の見積もりの最小。 */
+    private static double cheapestThrough(int x, int y, int z, FarField far, BlockPos player) {
+        double best = Double.POSITIVE_INFINITY;
+        for (int corner = 0; corner < 8; corner++) {
+            int px = x + 4 + (corner & 1) * 8;
+            int py = y + 4 + (corner >> 1 & 1) * 8;
+            int pz = z + 4 + (corner >> 2) * 8;
+            double direct = Math.hypot(px - player.getX(), pz - player.getZ()) * ActionCosts.SPRINT_ONE_BLOCK;
+            best = Math.min(best, direct + far.at(px, py, pz));
+        }
+        return best;
+    }
+
     /** 窓からこれより離れたセクションは捨てる。窓が少し戻っただけで縁の帯を組み直さずに済む幅。 */
     static final int RETAIN_MARGIN = 32;
 
@@ -287,10 +348,30 @@ public final class NavGraph {
     public @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
                                        LoadedArea loaded, FarField far, WindowRides rides, @Nullable BlockPos anchor,
                                        @Nullable Executor pool, int workers, BooleanSupplier cancelled) {
+        return refresh(views, centerX, centerZ, radius, loaded, far, rides, anchor, false, pool, workers, cancelled);
+    }
+
+    /**
+     * 最初の案内を早く出すための版。{@code player}から目的地への道に関わりそうなセクションだけを組む（{@link #worthwhile}）。
+     * 組まなかったセクションは、続けて{@link #refresh}を呼べば組まれる。
+     */
+    public @Nullable Refreshed refreshAhead(Supplier<CellSource> views, int centerX, int centerZ, int radius,
+                                            LoadedArea loaded, FarField far, WindowRides rides, BlockPos player,
+                                            @Nullable Executor pool, int workers, BooleanSupplier cancelled) {
+        return refresh(views, centerX, centerZ, radius, loaded, far, rides, player, true, pool, workers, cancelled);
+    }
+
+    private @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
+                                        LoadedArea loaded, FarField far, WindowRides rides, @Nullable BlockPos anchor,
+                                        boolean ahead, @Nullable Executor pool, int workers,
+                                        BooleanSupplier cancelled) {
         long began = MonotonicTime.millis();
         naturals.forgetIncomplete();
         retainWithin(centerX, centerZ, radius + RETAIN_MARGIN);
-        long[] missing = missingSections(centerX, centerZ, radius, loaded);
+        LongOpenHashSet skipped = new LongOpenHashSet();
+        long[] all = missingSections(centerX, centerZ, radius, loaded);
+        // 線路を走る手は疾走より速く、直線の下限が成り立たない
+        long[] missing = ahead && anchor != null && !rides.usable() ? worthwhile(all, far, anchor, skipped) : all;
         Parallel parallel = new Parallel(pool, workers);
         boolean built = parallel.forEach(missing.length, SECTIONS_PER_VIEW, cancelled,
                 (from, to) -> build(views.get(), missing, from, to, loaded, cancelled));
@@ -298,7 +379,7 @@ public final class NavGraph {
             return null;
         }
         long buildMillis = MonotonicTime.millis() - began;
-        WindowField field = field(centerX, centerZ, radius, far, rides, anchor, parallel, cancelled);
+        WindowField field = field(centerX, centerZ, radius, far, rides, anchor, skipped, parallel, cancelled);
         return field == null ? null : new Refreshed(field, missing.length, buildMillis);
     }
 
@@ -315,26 +396,29 @@ public final class NavGraph {
     /** {@code rides}の線路をトロッコで走る手もガイドに入れる版。 */
     public @Nullable WindowField field(int centerX, int centerZ, int radius, FarField far, WindowRides rides,
                                        BooleanSupplier cancelled) {
-        return field(centerX, centerZ, radius, far, rides, null, Parallel.INLINE, cancelled);
+        return field(centerX, centerZ, radius, far, rides, null, LongSets.EMPTY_SET, Parallel.INLINE, cancelled);
     }
 
     /** 試験用: {@code anchor}の値＋{@code margin}で確定を打ち切る版。 */
     @Nullable WindowField field(int centerX, int centerZ, int radius, FarField far, BlockPos anchor, double margin,
                                 BooleanSupplier cancelled) {
-        return fieldWithin(centerX, centerZ, radius, far, WindowRides.NONE, anchor, margin, Parallel.INLINE, cancelled);
+        return fieldWithin(centerX, centerZ, radius, far, WindowRides.NONE, anchor, margin, LongSets.EMPTY_SET, Parallel.INLINE,
+                cancelled);
     }
 
     private @Nullable WindowField field(int centerX, int centerZ, int radius, FarField far, WindowRides rides,
-                                        @Nullable BlockPos anchor, Parallel parallel, BooleanSupplier cancelled) {
-        return fieldWithin(centerX, centerZ, radius, far, rides, anchor, WindowField.SETTLE_MARGIN_TICKS, parallel,
-                cancelled);
+                                        @Nullable BlockPos anchor, LongSet skipped, Parallel parallel,
+                                        BooleanSupplier cancelled) {
+        return fieldWithin(centerX, centerZ, radius, far, rides, anchor, WindowField.SETTLE_MARGIN_TICKS, skipped,
+                parallel, cancelled);
     }
 
     private synchronized @Nullable WindowField fieldWithin(int centerX, int centerZ, int radius, FarField far,
                                                            WindowRides rides, @Nullable BlockPos anchor, double margin,
-                                                           Parallel parallel, BooleanSupplier cancelled) {
-        return WindowField.build(this, fieldBuffers, centerX, centerZ, radius, far, rides, anchor, margin, parallel,
-                cancelled);
+                                                           LongSet skipped, Parallel parallel,
+                                                           BooleanSupplier cancelled) {
+        return WindowField.build(this, fieldBuffers, centerX, centerZ, radius, far, rides, anchor, margin, skipped,
+                parallel, cancelled);
     }
 
     /** {@link #field}の組み立て用の配列。{@code field}は同期しているので1組でよい。 */

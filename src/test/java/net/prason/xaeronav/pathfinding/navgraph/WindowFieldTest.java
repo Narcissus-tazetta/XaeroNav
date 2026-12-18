@@ -122,6 +122,36 @@ class WindowFieldTest {
     }
 
     @Test
+    void buildingAheadSkipsDetoursAndTheFullWindowStillMatches() {
+        FakeCells cells = world(true);
+        BlockPos player = new BlockPos(10, FLOOR_Y + 1, 50);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        int radius = 160;
+        LoadedArea loaded = LoadedArea.square(32, 32, radius);
+        // 直線の10倍の推定。目的地の反対側の遠い所ほど、通ると大きく損に見える
+        FarField far = FarField.straightLineTo(goal, 10.0);
+        NavGraph staged = new NavGraph(goal, 48, 96);
+        NavGraph.Refreshed ahead = staged.refreshAhead(() -> cells, 32, 32, radius, loaded, far, WindowRides.NONE, player,
+                null, 1, () -> false);
+        NavGraph.Refreshed rest = staged.refresh(() -> cells, 32, 32, radius, loaded, far, null, 1, () -> false);
+        NavGraph.Refreshed atOnce = new NavGraph(goal, 48, 96).refresh(() -> cells, 32, 32, radius, loaded, far, null, 1,
+                () -> false);
+        assertNotNull(ahead);
+        assertNotNull(rest);
+        assertNotNull(atOnce);
+        assertTrue(ahead.sectionsBuilt() < atOnce.sectionsBuilt(), "遠回りのセクションを飛ばしていない");
+        assertEquals(atOnce.sectionsBuilt(), ahead.sectionsBuilt() + rest.sectionsBuilt());
+        double optimal = optimalCost(cells, player, goal);
+        assertEquals(optimal, ahead.field().estimate(player.getX(), player.getY(), player.getZ()), optimal * 0.01);
+        for (int x = 0; x < 64; x += 3) {
+            for (int z = 0; z < 64; z += 3) {
+                assertEquals(atOnce.field().estimate(x, FLOOR_Y + 1, z), rest.field().estimate(x, FLOOR_Y + 1, z), 0.0,
+                        "(" + x + ", " + z + ")");
+            }
+        }
+    }
+
+    @Test
     void refusesToRetargetToAnotherColumn() {
         NavGraph graph = new NavGraph(new BlockPos(54, FLOOR_Y + 1, 50), 48, 96);
         assertThrows(IllegalArgumentException.class, () -> graph.retarget(new BlockPos(55, FLOOR_Y + 1, 50)));

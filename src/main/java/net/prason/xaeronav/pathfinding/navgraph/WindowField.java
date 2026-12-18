@@ -18,6 +18,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongSet;
 
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.CostToGo;
@@ -268,6 +269,11 @@ public final class WindowField implements CostToGo {
          * 窓の真ん中で下へ抜けて外の推定を読む偽の近道になるので、ノードでない所として扱う。
          */
         final int lowSectionY;
+        /**
+         * 目的地への道に関わらないと見て組まなかったセクション（{@link NavGraph#refreshAhead}）。窓の外として扱うと、
+         * 窓の真ん中で外の推定の安い値を読む偽の出口になるので、ノードでない所として扱う。
+         */
+        final LongSet skipped;
         /** セクションの中で閉じる辺の本数（{@link SectionEdges#inSize}の和）。 */
         final int insideEdges;
         /**
@@ -280,7 +286,7 @@ public final class WindowField implements CostToGo {
         final int[] colorStart;
 
         Index(long[] keys, SectionEdges[] sections, Long2IntOpenHashMap slotOf, int[] offsets, int[] neighbor,
-              int lowSectionY, int insideEdges) {
+              int lowSectionY, LongSet skipped, int insideEdges) {
             this.keys = keys;
             int columns = 0;
             for (int s = 0; s < keys.length; s++) {
@@ -315,6 +321,7 @@ public final class WindowField implements CostToGo {
             this.offsets = offsets;
             this.neighbor = neighbor;
             this.lowSectionY = lowSectionY;
+            this.skipped = skipped;
             this.insideEdges = insideEdges;
         }
 
@@ -329,7 +336,7 @@ public final class WindowField implements CostToGo {
         }
 
         /** 窓の中の、組み終えたセクションに番号を振る。 */
-        static Index of(NavGraph graph, int centerX, int centerZ, int radius) {
+        static Index of(NavGraph graph, int centerX, int centerZ, int radius, LongSet skipped) {
             LongArrayList keyList = new LongArrayList();
             graph.forEachWindowSection(centerX, centerZ, radius, (sx, sy, sz) -> {
                 long key = NavGraph.key(sx, sy, sz);
@@ -361,7 +368,7 @@ public final class WindowField implements CostToGo {
                     neighbor[s * 27 + k] = slotOf.get(NavGraph.key(sx + k / 9 - 1, sy + k / 3 % 3 - 1, sz + k % 3 - 1));
                 }
             }
-            return new Index(keys, sections, slotOf, offsets, neighbor, graph.lowSectionY(), insideEdges);
+            return new Index(keys, sections, slotOf, offsets, neighbor, graph.lowSectionY(), skipped, insideEdges);
         }
 
         int slots() {
@@ -407,7 +414,11 @@ public final class WindowField implements CostToGo {
                         BlockPos.getZ(key) + sdz));
             }
             if (target < 0) {
-                return BlockPos.getY(keys[slot]) + sdy < lowSectionY ? NOT_A_NODE : OUTSIDE;
+                long key = keys[slot];
+                int sectionY = BlockPos.getY(key) + sdy;
+                return sectionY < lowSectionY
+                        || skipped.contains(NavGraph.key(BlockPos.getX(key) + sdx, sectionY, BlockPos.getZ(key) + sdz))
+                        ? NOT_A_NODE : OUTSIDE;
             }
             int node = sections[target].nodeOf(x & 15 | (z & 15) << 4 | (y & 15) << 8);
             return node < 0 ? NOT_A_NODE : offsets[target] + node;
@@ -437,7 +448,8 @@ public final class WindowField implements CostToGo {
 
     static @Nullable WindowField build(NavGraph graph, Buffers buffers, int centerX, int centerZ, int radius,
                                        FarField givenFar, WindowRides windowRides, @Nullable BlockPos anchor,
-                                       double margin, Parallel parallel, BooleanSupplier cancelled) {
+                                       double margin, LongSet skipped, Parallel parallel,
+                                       BooleanSupplier cancelled) {
         long began = MonotonicTime.millis();
         BlockPos goal = graph.goal();
         // 縁の近くの目的地は窓の外として扱う。縁のセクションは周りが読めないまま仮に組むので、目的地へ入る辺が生成されず、
@@ -445,7 +457,7 @@ public final class WindowField implements CostToGo {
         boolean goalInWindow = Math.abs(goal.getX() - centerX) <= radius - NavGraph.READ_MARGIN
                 && Math.abs(goal.getZ() - centerZ) <= radius - NavGraph.READ_MARGIN;
         FarField far = goalInWindow ? givenFar.whenGoalInside() : givenFar;
-        Index index = Index.of(graph, centerX, centerZ, radius);
+        Index index = Index.of(graph, centerX, centerZ, radius, skipped);
         // 辺の移動の番号は、セクションを覚える前に表へ載っている。セクションを集め終えてから表を取れば全部引ける
         MoveTable.View moves = graph.moves().view();
         long indexed = MonotonicTime.millis();
