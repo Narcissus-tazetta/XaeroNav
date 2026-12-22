@@ -294,7 +294,7 @@ jobs:
         id: client
         timeout-minutes: 20
         continue-on-error: true
-        uses: headlesshq/mc-runtime-test@dfc8a2a0145f723b01abda5e1cf59eaba516d128 # 5.0.0
+        uses: headlesshq/mc-runtime-test@1b891c928eeadfcff3009fbb169b11e15bfd29b5 # 5.1.0
         with:
           mc: ${{ matrix.node.minecraft }}
           modloader: ${{ matrix.node.loader }}
@@ -320,7 +320,7 @@ jobs:
         if: steps.client.outcome == 'failure' && hashFiles('run/logs/latest.log') == ''
         timeout-minutes: 20
         continue-on-error: true
-        uses: headlesshq/mc-runtime-test@dfc8a2a0145f723b01abda5e1cf59eaba516d128 # 5.0.0
+        uses: headlesshq/mc-runtime-test@1b891c928eeadfcff3009fbb169b11e15bfd29b5 # 5.1.0
         with:
           mc: ${{ matrix.node.minecraft }}
           modloader: ${{ matrix.node.loader }}
