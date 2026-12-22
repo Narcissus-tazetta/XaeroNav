@@ -316,6 +316,26 @@ class WindowFieldTest {
     }
 
     @Test
+    void hasNoValuesUntilTheChunksAtTheEdgeArrive() {
+        FakeCells cells = world(false);
+        BlockPos start = new BlockPos(32, FLOOR_Y + 1, 32);
+        BlockPos goal = new BlockPos(400, FLOOR_Y + 1, 32);
+        FarField far = FarField.straightLineTo(goal);
+        // 床は x=0..63 だけ＝半径40の窓の縁（x=72）はまだ届いていない
+        WindowField missing = built(cells, goal, 32, 32, 40).field(32, 32, 40, far, () -> false);
+        assertNotNull(missing);
+        assertTrue(missing.reachesGoal());
+        assertFalse(missing.seeded());
+        assertNull(missing.descend(start.getX(), start.getY(), start.getZ()));
+        assertTrue(Double.isNaN(missing.searchEstimate(start.getX(), start.getY(), start.getZ())));
+
+        WindowField arrived = built(cells, goal, 32, 32, 24).field(32, 32, 24, far, () -> false);
+        assertNotNull(arrived);
+        assertTrue(arrived.seeded());
+        assertNotNull(arrived.descend(start.getX(), start.getY(), start.getZ()));
+    }
+
+    @Test
     void tellsASealedPocketApart() {
         // 地面の16ブロック下に、掘らないと出られない小部屋。殻は立てる点の上下2までなので、地表と繋がらない
         FakeCells cells = FakeCells.empty(new SearchBounds(0, 40, 0, 63, 96, 63));

@@ -97,6 +97,7 @@ public final class WindowField implements CostToGo {
     private final long buildMillis;
     private final long[] phaseMillis;
     private final boolean goalCut;
+    private final boolean seeded;
     private final int centerX;
     private final int centerZ;
     private final int radius;
@@ -107,7 +108,7 @@ public final class WindowField implements CostToGo {
     private final double cutFloor;
 
     private WindowField(BlockPos goal, FarField far, Index index, MoveTable.View moves, double[] distance, int edges,
-                        long buildMillis, long[] phaseMillis, boolean goalCut, int centerX, int centerZ, int radius,
+                        long buildMillis, long[] phaseMillis, boolean goalCut, boolean seeded, int centerX, int centerZ, int radius,
                         Int2ObjectMap<Ride> rides, double cutFloor) {
         this.rides = rides;
         this.cutFloor = cutFloor;
@@ -123,6 +124,7 @@ public final class WindowField implements CostToGo {
         this.buildMillis = buildMillis;
         this.phaseMillis = phaseMillis;
         this.goalCut = goalCut;
+        this.seeded = seeded;
     }
 
     public BlockPos goal() {
@@ -524,7 +526,7 @@ public final class WindowField implements CostToGo {
         long finished = MonotonicTime.millis();
         long[] phaseMillis = {indexed - began, countedAt - indexed, filledAt - countedAt, finished - filledAt};
         return new WindowField(goal, far, index, moves, distance, m + index.insideEdges, finished - began, phaseMillis,
-                goalInWindow && !assembly.goalEntered().get(), centerX, centerZ, radius, rides, cutFloor);
+                goalInWindow && !assembly.goalEntered().get(), !settled.isEmpty(), centerX, centerZ, radius, rides, cutFloor);
     }
 
     /** どの移動も水平に隣のセクションまでしか届かないか。届かない移動があると、同じ色の列が行き先を共有しうる。 */
@@ -1115,6 +1117,14 @@ public final class WindowField implements CostToGo {
      */
     public boolean reachesGoal() {
         return !goalCut;
+    }
+
+    /**
+     * 値を持つノードが1つでもあるか。目的地が窓の外のとき、値は窓の縁の床からしか入らない（{@link #EDGE_SEED_BAND}）ので、
+     * 縁のチャンクがまだ届いていないと窓のどこにも値が無く、探索は手がかり無しで予算を使い切る。
+     */
+    public boolean seeded() {
+        return seeded;
     }
 
     /**

@@ -1276,6 +1276,10 @@ public final class PathfindingState {
             } else {
                 prefetch.clear();
             }
+            if (navGraphGuide.edgeArrived(mc.level)) {
+                goalGuide(mc.level, mc.player, searchStart(mc.player), currentGoal,
+                        ClientCompat.renderDistance(mc.options) * 16, false);
+            }
             if (TransitGuide.INSTANCE.holdsRoute()) {
                 // 電車が運んでいる間は歩きの経路に意味がない。引くと、動くたびに「経路から外れた」と引き直し続ける
                 return;

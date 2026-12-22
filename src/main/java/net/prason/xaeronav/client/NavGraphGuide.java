@@ -253,10 +253,17 @@ final class NavGraphGuide {
      */
     static final double PREFETCH_VOXEL_FAR_SCALE = 1.1;
 
+    /** 縁のチャンクが届く前に組んで、値を1つも持てなかった窓（{@link WindowField#seeded}）。 */
+    private record AwaitingEdge(Key key, BlockPos center) {
+    }
+
     private volatile @Nullable Built built;
     private volatile boolean building;
     // 高さの寄せ直しの後。経路は出たままなので、ガイドが無くても全力で組む理由が無い
     private volatile boolean retargeted;
+    // 縁のチャンクを待っている窓の中心。その窓は値を1つも持てなかったので、縁が届いたら動いていなくても組み直す。
+    // メインスレッドだけが触る
+    private @Nullable AwaitingEdge awaitingEdge;
     // 直近の探索が前進できなかった。ワーカースレッド（whenComplete）が立て、forGoalが落とす
     private volatile boolean stalled;
     private long nextStallRebuildMillis;
@@ -319,11 +326,28 @@ final class NavGraphGuide {
                     + "(moved {} of {} blocks, player={})", Math.max(Math.abs(at.getX() - current.center().getX()),
                     Math.abs(at.getZ() - current.center().getZ())), rebuildMoveBlocks(mode), at.toShortString());
         }
-        if ((moved || stallRebuild || edgeRebuild || rebuildRequested) && !building && !failedRecently()) {
+        BlockPos awaiting = awaitingEdge != null && awaitingEdge.key().equals(key) ? awaitingEdge.center() : null;
+        if (awaiting != null) {
+            // 前のガイドを残した回は、その中心ではなく、最後に組んでみた所から測る。前の中心から測ると毎tick組み直す
+            moved = Math.max(Math.abs(at.getX() - awaiting.getX()), Math.abs(at.getZ() - awaiting.getZ()))
+                    >= rebuildMoveBlocks(mode);
+        }
+        if ((moved || stallRebuild || edgeRebuild || rebuildRequested || edgeArrived(level))
+                && !building && !failedRecently()) {
             rebuildRequested = false;
             start(level, player, key, at, far, mode);
         }
         return usable ? current.field() : null;
+    }
+
+    /**
+     * 値を持てなかった窓の縁のチャンクが揃ったか。{@link #forGoal}は探索を投げるときにしか呼ばれず、線が窓の縁で止まって
+     * 立ち止まっていると次が来ないので、毎tick見て真なら呼ぶこと。
+     */
+    boolean edgeArrived(Level level) {
+        AwaitingEdge awaiting = awaitingEdge;
+        return awaiting != null && !building && !failedRecently() && edgeLoaded(awaiting.center(), awaiting.key().window(),
+                (x, z) -> level.getChunkSource().getChunkNow(x, z) != null);
     }
 
     private static Key key(Level level, Player player, BlockPos at, BlockPos goal, int renderRadius,
@@ -476,6 +500,7 @@ final class NavGraphGuide {
         }
         stalled = false;
         edgeStarved = false;
+        awaitingEdge = null;
         int window = key.window();
         SearchBounds bounds = new SearchBounds(at.getX() - window, key.minY(), at.getZ() - window,
                 at.getX() + window, key.maxY(), at.getZ() + window);
@@ -527,9 +552,36 @@ final class NavGraphGuide {
                         return;
                     }
                     failures = 0;
+                    if (!refreshed.field().seeded() && refreshed.field().reachesGoal()
+                            && !edgeLoaded(at, window, view::chunkLoaded)) {
+                        awaitingEdge = new AwaitingEdge(key, at);
+                        LOGGER.debug("XaeroNav: the nav graph has no values because the chunks at the window edge have not "
+                                + "arrived yet, rebuilding when they do (center={}, window={})", at.toShortString(), window);
+                        Built shown = built;
+                        if (shown == null || !shown.key().equals(key) || covers(shown.field(), at)) {
+                            return;
+                        }
+                    }
                     built = new Built(key, at, refreshed.field(), farMap == null ? null : farMap.source(), false);
                     retargeted = false;
                 }));
+    }
+
+    /**
+     * 窓の四方の縁の真ん中のチャンクが揃っているか。サーバーは円に近い範囲しか送らないので、角は待っても届かない。
+     */
+    static boolean edgeLoaded(BlockPos center, int window, LoadedArea.ChunkLoaded loaded) {
+        int chunkX = center.getX() >> 4;
+        int chunkZ = center.getZ() >> 4;
+        return loaded.test((center.getX() - window) >> 4, chunkZ) && loaded.test((center.getX() + window) >> 4, chunkZ)
+                && loaded.test(chunkX, (center.getZ() - window) >> 4)
+                && loaded.test(chunkX, (center.getZ() + window) >> 4);
+    }
+
+    /** 値のある窓で、{@code at}がまだその中にいるか。 */
+    private static boolean covers(WindowField field, BlockPos at) {
+        return field.seeded() && Math.max(Math.abs(at.getX() - field.centerX()), Math.abs(at.getZ() - field.centerZ()))
+                < field.radius();
     }
 
     private void logBuild(NavGraph.Refreshed refreshed, Key key, BlockPos at, @Nullable Far farMap, int workers) {
@@ -656,6 +708,7 @@ final class NavGraphGuide {
         generation.incrementAndGet();
         built = null;
         building = false;
+        awaitingEdge = null;
         retargeted = true;
         logGate.reset();
     }
@@ -669,6 +722,7 @@ final class NavGraphGuide {
         generation.incrementAndGet();
         built = null;
         building = false;
+        awaitingEdge = null;
         rebuildRequested = false;
         stalled = false;
         retargeted = false;
