@@ -342,6 +342,8 @@ public final class PathfindingState {
     private final NavGraphGuide navGraphGuide = new NavGraphGuide();
     // 航法グラフが初めて組み上がるのを待っている（NAV_GRAPH_WAIT_MILLIS）。クライアントスレッドだけが触る
     private boolean awaitingNavGraph;
+    // 航法グラフを待ちきれずに引いた線を出している（replanOnceNavGraphArrives）。クライアントスレッドだけが触る
+    private boolean drawnWithoutNavGraph;
     private long navGraphWaitStartedMillis;
     // 最後に経路を見直したガイドと、見直しで引き直した位置（REVIEW_RETRY_MOVE_BLOCKS）とそこでのガイドの値。クライアントスレッドだけが触る
     private @Nullable WindowField reviewedField;
@@ -1009,6 +1011,7 @@ public final class PathfindingState {
         this.prefetch.clear();
         this.navGraphGuide.clear();
         this.awaitingNavGraph = false;
+        this.drawnWithoutNavGraph = false;
         this.navGraphWaitStartedMillis = 0L;
         this.reviewedField = null;
         this.reviewReplannedAt = null;
@@ -1474,6 +1477,9 @@ public final class PathfindingState {
         // 「打ち切られた末端に近づいたら引き直す」に落ちて毎回<b>全置換</b>され、手前の案内まで
         // 描き変わる。地上へ出る中継区間（TO_SURFACE）だけはゴールの意味が違うので対象外
         if (shown.mode() != PathMode.TO_SURFACE) {
+            if (replanOnceNavGraphArrives(currentGoal, result)) {
+                return;
+            }
             int renderRadius = ClientCompat.renderDistance(mc.options) * 16;
             if (extend.shouldExtend(mc.player, shown, renderRadius)) {
                 // 末端から継ぎ足す。着いてから引き直すのでは遅い——探索に数百msかかり、反映は
@@ -2186,6 +2192,7 @@ public final class PathfindingState {
             awaitingNavGraph = true;
             return;
         }
+        drawnWithoutNavGraph = !navGraphGuided && (mayAwait || drawnWithoutNavGraph);
 
         DetailPlan plan = climbing
                 ? DetailPlan.toSurface(start, surfaceY)
@@ -2722,6 +2729,26 @@ public final class PathfindingState {
         if (navGraphWaitStartedMillis == 0L) {
             navGraphWaitStartedMillis = MonotonicTime.millis();
         }
+        return true;
+    }
+
+    /**
+     * 航法グラフを待ちきれずに引いた線を、組み上がったガイドで1回だけ引き直す。投げたら{@code true}。
+     *
+     * <p>手がかり無しの線は予算を使い切った所で切れていて、向きも当てにならない。{@link #reviewAgainstNavGraph}は目的地が
+     * 窓の中に入るまで働かないので、ここで引き直さないと、遠い目的地ではその線を歩き切るまで残る。
+     */
+    private boolean replanOnceNavGraphArrives(BlockPos currentGoal, PathResult result) {
+        if (!drawnWithoutNavGraph || result.complete() || ticksSinceRecalc < MIN_RECALC_INTERVAL_TICKS) {
+            return false;
+        }
+        WindowField field = navGraphGuide.latest(currentGoal);
+        if (field == null || !field.seeded()) {
+            return false;
+        }
+        drawnWithoutNavGraph = false;
+        LOGGER.debug("XaeroNav: the nav graph is ready, replanning the route drawn without it");
+        recalculate("nav graph ready");
         return true;
     }
 
