@@ -491,7 +491,7 @@ public final class XaeroMapReader {
      * 読み込み終えると、その検出情報を捨てる（{@code MapLayer.removeRegionDetection}）。
      * つまりこれは「ディスクにあって、まだ読み込んでいないもの」の数で、読み込みが進むほど減る。
      */
-    public record RegionStats(int inRange, int loaded, int pendingLoad) {
+    public record RegionStats(int inRange, int loaded, int pendingLoad, int loading) {
     }
 
     /** {@link #readSurface}と同じ範囲について、リージョンの読み込み状況だけを数える。 */
@@ -499,12 +499,13 @@ public final class XaeroMapReader {
                                              int referenceY) {
         MapProcessor processor = processor();
         if (processor == null) {
-            return new RegionStats(0, 0, 0);
+            return new RegionStats(0, 0, 0, 0);
         }
 
         int inRange = 0;
         int loaded = 0;
         int pendingLoad = 0;
+        int loading = 0;
         int minRegionX = minChunkX >> CHUNKS_PER_REGION_SHIFT;
         int maxRegionX = (minChunkX + chunksX - 1) >> CHUNKS_PER_REGION_SHIFT;
         int minRegionZ = minChunkZ >> CHUNKS_PER_REGION_SHIFT;
@@ -518,6 +519,11 @@ public final class XaeroMapReader {
                     MapRegion region = processor.getLeafMapRegion(caveLayer, regionX, regionZ, false);
                     if (region != null && region.isLoaded()) {
                         loaded++;
+                    } else if (region != null && region.isBeingWritten()
+                            && (region.reloadHasBeenRequested() || region.getLoadState() == 1)) {
+                        // Xaeroがプレイヤーの周りを書くために読んでいる領域だけ。ほかの領域は表示用のキャッシュが
+                        // あれば画像だけ読まれて地形は空のまま終わるので、待っても地図は増えない
+                        loading++;
                     }
                     if (layer != null && layer.getRegionDetection(regionX, regionZ) != null) {
                         pendingLoad++;
@@ -525,7 +531,7 @@ public final class XaeroMapReader {
                 }
             }
         }
-        return new RegionStats(inRange, loaded, pendingLoad);
+        return new RegionStats(inRange, loaded, pendingLoad, loading);
     }
 
     /**

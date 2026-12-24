@@ -212,7 +212,21 @@ final class NetherVoxelGuide {
 
     /** 組み上がった表と、それを組んだときの箱・立っていた場所。 */
     /** {@code generatedTotal}は組み始めた時点の{@link #generatedTotal}。生成のどこまでを含む表かを見るためのもの。 */
-    private record Built(Key key, SearchBounds box, BlockPos from, CostToGo costToGo, long generatedTotal) {
+    private record Built(Key key, SearchBounds box, BlockPos from, CostToGo costToGo, long generatedTotal,
+                         @Nullable AwaitedRegions awaited) {
+    }
+
+    /**
+     * 表を組んだとき、プレイヤーの周りの地図がまだ読み込み中だった範囲（チャンク座標）。欠けた所の出口は表に現れず、
+     * 最初の線が反対の出口へ引かれる（実機のネザー: 1分で近づいた距離が約180→50ブロック）。
+     */
+    private record AwaitedRegions(int minChunkX, int minChunkZ, int chunksX, int chunksZ, int referenceY) {
+
+        boolean arrived() {
+            XaeroMapReader.RegionStats now = XaeroMapReader.surveyRegions(minChunkX, minChunkZ, chunksX, chunksZ,
+                    referenceY);
+            return now.loading() == 0;
+        }
     }
 
     /**
@@ -234,12 +248,13 @@ final class NetherVoxelGuide {
         Built current = built;
         boolean usable = current != null && current.key().equals(key);
         boolean generatedEnough = generatedSinceBuild >= REBUILD_GENERATED_CHUNKS;
-        boolean stale = !usable || stalled || rebuildRequested || generatedEnough || !insideBox(current.box(), player)
+        boolean mapArrived = usable && !building && current.awaited() != null && current.awaited().arrived();
+        boolean stale = !usable || stalled || rebuildRequested || generatedEnough || mapArrived || !insideBox(current.box(), player)
                 || BlockDistance.horizontal(current.from(), player) >= REBUILD_MOVE_BLOCKS;
         // 条件が変わったときだけ間隔を飛ばす。同じ条件のまま失敗し続けるとき、間隔が無いと
         // 探索のたびにメインスレッドで地図を読み直すことになる
         long now = MonotonicTime.millis();
-        boolean mayAttempt = !key.equals(attempted) || now >= nextAttemptMillis || rebuildRequested
+        boolean mayAttempt = !key.equals(attempted) || now >= nextAttemptMillis || rebuildRequested || mapArrived
                 || (generatedEnough && now >= lastStartMillis + MIN_GENERATED_REBUILD_INTERVAL_MILLIS);
         if (stale && !building && mayAttempt) {
             start(level, key, player);
@@ -261,6 +276,12 @@ final class NetherVoxelGuide {
      */
     void noteStalled() {
         stalled = true;
+    }
+
+    /** いまの表が、読み込み待ちの地図を欠いたまま組まれているか。届けば次の{@link #forGoal}で組み直す。 */
+    boolean awaitingMap() {
+        Built current = built;
+        return current != null && current.awaited() != null;
     }
 
     /** 次の{@link #forGoal}で、間隔を待たずに組み直す（最初の計画を生成まで待たせたとき）。 */
@@ -370,12 +391,13 @@ final class NetherVoxelGuide {
         // 要求しないと、Xaeroが既にメモリへ載せているリージョンしか読めない。要求は非同期なので
         // この回には間に合わないが、次の組み直しで効く
         // 読み込み待ちの数をログに残す。待ちが多いまま組んだ表は、歩いた所の地図が欠けて遠回りを指す
-        XaeroMapReader.RegionStats regions = XaeroMapReader.surveyRegions(minX >> 4, minZ >> 4,
-                ((minX + sizeX - 1) >> 4) - (minX >> 4) + 1,
-                ((minZ + sizeZ - 1) >> 4) - (minZ >> 4) + 1, referenceY);
-        int requested = XaeroMapReader.requestLoad(minX >> 4, minZ >> 4,
-                ((minX + sizeX - 1) >> 4) - (minX >> 4) + 1,
-                ((minZ + sizeZ - 1) >> 4) - (minZ >> 4) + 1, referenceY);
+        int chunksX = ((minX + sizeX - 1) >> 4) - (minX >> 4) + 1;
+        int chunksZ = ((minZ + sizeZ - 1) >> 4) - (minZ >> 4) + 1;
+        XaeroMapReader.RegionStats regions = XaeroMapReader.surveyRegions(minX >> 4, minZ >> 4, chunksX, chunksZ,
+                referenceY);
+        AwaitedRegions awaited = regions.loading() == 0 ? null
+                : new AwaitedRegions(minX >> 4, minZ >> 4, chunksX, chunksZ, referenceY);
+        int requested = XaeroMapReader.requestLoad(minX >> 4, minZ >> 4, chunksX, chunksZ, referenceY);
 
         // 地図は<b>1回だけ</b>読む。見えた床はそのまま覚えておき、箱が決まってから覚えている
         // ぶんを格子へ流す。箱のYを次元の全高に取ると、天井より上の空きが格子の半分を占めて
@@ -449,17 +471,17 @@ final class NetherVoxelGuide {
                                 goal.toShortString(), box);
                         return;
                     }
-                    built = new Built(key, box, player, guide, generatedSnapshot);
+                    built = new Built(key, box, player, guide, generatedSnapshot, awaited);
                     // 膨らみ＝始点の見積もり÷直線距離。<b>この層が効いているかはここだけで分かる</b>
                     // ——1倍付近なら幾何ヒューリスティックと同じことしか言っていない。
                     // 箱も出す: Yの範囲が歩ける高さより広いと、格子の大半が天井の上の空きになる
                     LOGGER.debug("XaeroNav: 3D coarse layer (floors={}, {}, cells={}, cell size={}, inflation x{}, box={}, "
                                     + "floor Y this time={}, remembered floors={}, regions loaded {}/{} (awaiting load {}, "
-                                    + "requested {}), map {}ms, Dijkstra {}ms)",
+                                    + "loading {}, requested {}), map {}ms, Dijkstra {}ms)",
                             floors, terrain.breakdown(), terrain.cellCount(), terrain.cellBlocks(),
                             round(inflation(guide, player, goal)), box,
                             floors == 0 ? "unreadable" : range.lowest + ".." + range.highest, rememberedCount,
-                            regions.loaded(), regions.inRange(), regions.pendingLoad(), requested,
+                            regions.loaded(), regions.inRange(), regions.pendingLoad(), regions.loading(), requested,
                             read, MonotonicTime.millis() - began - read);
                 }));
     }

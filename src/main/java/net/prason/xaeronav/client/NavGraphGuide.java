@@ -5,6 +5,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -216,9 +218,10 @@ final class NavGraphGuide {
 
     /**
      * @param farSource 窓の外の推定の出どころ（{@link Far#source}）。どの推定で組んだ窓かを見るためのもの
-     * @param ahead     最初の組み立てで先に出す、目的地へ寄せた小さい窓（{@link #AHEAD_RADIUS_SEVENTHS}）
+     * @param partial   最初の組み立てで先に出す、目的地へ寄せた小さい窓（{@link #AHEAD_RADIUS_SEVENTHS}）か、
+     *                  チャンクが届き切っていないので縮めた窓（{@link ShrunkWindow}）
      */
-    private record Built(Key key, BlockPos center, WindowField field, @Nullable Object farSource, boolean ahead) {
+    private record Built(Key key, BlockPos center, WindowField field, @Nullable Object farSource, boolean partial) {
     }
 
     /**
@@ -229,8 +232,11 @@ final class NavGraphGuide {
      * @param forwardOnly 組み直すたびに、窓の中心より推定の上で目的地から遠い縁を種から外す（{@link FarField#forwardOf}）
      * @param learning 組んだ窓の値を覚えて、後の窓の外の推定を底上げする（{@link LearnedFar}）。推定が過小なネザーの3D粗層だけ。
      *                 覚え方が変わったら覚えた値を捨て、外の推定も作り直す（{@code make}の倍率も覚え方と一緒に変わる）
+     * @param provisional 地図の読み込みがまだ終わっていない。まもなく差し替わるので、最初の線はそれを待ってから作る
+     *                    （{@link #FAR_WAIT_MILLIS}）
      */
-    record Far(String name, Object source, Supplier<FarField> make, boolean forwardOnly, LearnedFar.Mode learning) {
+    record Far(String name, Object source, Supplier<FarField> make, boolean forwardOnly, LearnedFar.Mode learning,
+               boolean provisional) {
 
         boolean learns() {
             return learning != LearnedFar.Mode.NONE;
@@ -253,17 +259,36 @@ final class NavGraphGuide {
      */
     static final double PREFETCH_VOXEL_FAR_SCALE = 1.1;
 
-    /** 縁のチャンクが届く前に組んで、値を1つも持てなかった窓（{@link WindowField#seeded}）。 */
-    private record AwaitingEdge(Key key, BlockPos center) {
+    /**
+     * チャンクが届き切っていないときに組む窓の、いちばん小さい半径。これも届いていなければ組まずに待つ。
+     */
+    private static final int MIN_LOADED_WINDOW = 64;
+
+    /** 縮めて組んだ窓は、届いた範囲がこれだけ広がったら組み直す。 */
+    private static final int LOADED_WINDOW_GROWTH = 48;
+
+    /** チャンクが届き切っていないので縮めて組んだ窓。{@code radius}が0なら、まだ組めるほど届いていない。 */
+    private record ShrunkWindow(Key key, BlockPos center, int radius) {
     }
+
+    /**
+     * 最初の線のガイドを作る前に、読み込み中の地図が推定へ入るのを待つ上限。区画を組んでいる間に届くことが多いので、
+     * 待つのは組み終えても届いていないときだけ。
+     */
+    private static final long FAR_WAIT_MILLIS = 2_000L;
+
+    /** {@link #forGoal}へ最後に渡された窓の外の推定。組んでいる間に差し替わったら、ガイドはこちらで作る。 */
+    private record Latest(Key key, @Nullable Far far) {
+    }
+
+    private volatile @Nullable Latest latestFar;
 
     private volatile @Nullable Built built;
     private volatile boolean building;
     // 高さの寄せ直しの後。経路は出たままなので、ガイドが無くても全力で組む理由が無い
     private volatile boolean retargeted;
-    // 縁のチャンクを待っている窓の中心。その窓は値を1つも持てなかったので、縁が届いたら動いていなくても組み直す。
-    // メインスレッドだけが触る
-    private @Nullable AwaitingEdge awaitingEdge;
+    // 縮めて組んだ窓。チャンクが届いたら動いていなくても組み直す。メインスレッドだけが触る
+    private @Nullable ShrunkWindow shrunk;
     // 直近の探索が前進できなかった。ワーカースレッド（whenComplete）が立て、forGoalが落とす
     private volatile boolean stalled;
     private long nextStallRebuildMillis;
@@ -313,6 +338,7 @@ final class NavGraphGuide {
         BlockPos at = player.blockPosition();
         Key key = key(level, player, at, goal, renderRadius, options, rides,
                 far == null ? LearnedFar.Mode.NONE : far.learning());
+        latestFar = new Latest(key, far);
         RoutingMode mode = XaeroNavConfig.INSTANCE.routingMode().resolved();
         Built current = built;
         boolean usable = current != null && current.key().equals(key);
@@ -326,13 +352,12 @@ final class NavGraphGuide {
                     + "(moved {} of {} blocks, player={})", Math.max(Math.abs(at.getX() - current.center().getX()),
                     Math.abs(at.getZ() - current.center().getZ())), rebuildMoveBlocks(mode), at.toShortString());
         }
-        BlockPos awaiting = awaitingEdge != null && awaitingEdge.key().equals(key) ? awaitingEdge.center() : null;
-        if (awaiting != null) {
-            // 前のガイドを残した回は、その中心ではなく、最後に組んでみた所から測る。前の中心から測ると毎tick組み直す
-            moved = Math.max(Math.abs(at.getX() - awaiting.getX()), Math.abs(at.getZ() - awaiting.getZ()))
+        if (shrunk != null && shrunk.key().equals(key) && shrunk.radius() == 0) {
+            // まだ組めていない窓を、届くまで毎tick試さない
+            moved = Math.max(Math.abs(at.getX() - shrunk.center().getX()), Math.abs(at.getZ() - shrunk.center().getZ()))
                     >= rebuildMoveBlocks(mode);
         }
-        if ((moved || stallRebuild || edgeRebuild || rebuildRequested || edgeArrived(level))
+        if ((moved || stallRebuild || edgeRebuild || rebuildRequested || windowCanGrow(level))
                 && !building && !failedRecently()) {
             rebuildRequested = false;
             start(level, player, key, at, far, mode);
@@ -341,13 +366,22 @@ final class NavGraphGuide {
     }
 
     /**
-     * 値を持てなかった窓の縁のチャンクが揃ったか。{@link #forGoal}は探索を投げるときにしか呼ばれず、線が窓の縁で止まって
+     * 縮めて組んだ窓を広げられるだけのチャンクが届いたか。{@link #forGoal}は探索を投げるときにしか呼ばれず、線が窓の縁で止まって
      * 立ち止まっていると次が来ないので、毎tick見て真なら呼ぶこと。
      */
-    boolean edgeArrived(Level level) {
-        AwaitingEdge awaiting = awaitingEdge;
-        return awaiting != null && !building && !failedRecently() && edgeLoaded(awaiting.center(), awaiting.key().window(),
-                (x, z) -> level.getChunkSource().getChunkNow(x, z) != null);
+    boolean windowCanGrow(Level level) {
+        ShrunkWindow current = shrunk;
+        if (current == null || building || failedRecently()) {
+            return false;
+        }
+        int window = current.key().window();
+        int wanted = current.radius() == 0 ? Math.min(MIN_LOADED_WINDOW, window)
+                : Math.min(window, current.radius() + LOADED_WINDOW_GROWTH);
+        return loadedRadius(current.center(), window, chunkLoaded(level)) >= wanted;
+    }
+
+    private static LoadedArea.ChunkLoaded chunkLoaded(Level level) {
+        return (x, z) -> level.getChunkSource().getChunkNow(x, z) != null;
     }
 
     private static Key key(Level level, Player player, BlockPos at, BlockPos goal, int renderRadius,
@@ -389,10 +423,10 @@ final class NavGraphGuide {
         return current != null && current.key().goal().equals(goal) ? current.field() : null;
     }
 
-    /** いま出来上がっている、この目的地のプレイヤー中心の窓（先に出す小さい窓ではないもの）。無ければ{@code null}。 */
+    /** いま出来上がっている、この目的地のプレイヤー中心の窓（先に出す小さい窓でも、縮めた窓でもないもの）。無ければ{@code null}。 */
     @Nullable WindowField latestFull(BlockPos goal) {
         Built current = built;
-        return current != null && !current.ahead() && current.key().goal().equals(goal) ? current.field() : null;
+        return current != null && !current.partial() && current.key().goal().equals(goal) ? current.field() : null;
     }
 
     /** いま出来上がっている、この目的地のガイドが、窓の外を何で見積もって組まれたか（{@link Far#source}）。無ければ{@code null}。 */
@@ -500,8 +534,15 @@ final class NavGraphGuide {
         }
         stalled = false;
         edgeStarved = false;
-        awaitingEdge = null;
-        int window = key.window();
+        int window = loadedWindow(level, key, at);
+        // 縁が1、2チャンク遅れているだけの窓は、歩いている間のふつうの窓として扱う
+        boolean partial = window + LOADED_WINDOW_GROWTH <= key.window();
+        shrunk = partial ? new ShrunkWindow(key, at, window) : null;
+        if (window == 0) {
+            LOGGER.debug("XaeroNav: too few chunks have arrived to build the nav graph, waiting (center={})",
+                    at.toShortString());
+            return;
+        }
         SearchBounds bounds = new SearchBounds(at.getX() - window, key.minY(), at.getZ() - window,
                 at.getX() + window, key.maxY(), at.getZ() + window);
         long captureBegan = MonotonicTime.millis();
@@ -514,15 +555,19 @@ final class NavGraphGuide {
         int workers = waiting ? WORKERS : rebuildWorkers(mode);
         building = true;
         long myGeneration = generation.incrementAndGet();
+        // 段取りの1本が、実際に使った推定の出どころを書く
+        AtomicReference<@Nullable Object> usedFar = new AtomicReference<>();
         CompletableFuture.supplyAsync(() -> {
                     long began = MonotonicTime.millis();
-                    NavGraph.Refreshed refreshed = refresh(key, view, at, minY, maxY, farMap, invalidateAround, workers,
-                            () -> generation.get() != myGeneration, !waiting ? null : ahead ->
-                                    Minecraft.getInstance().execute(() -> {
-                                if (generation.get() == myGeneration && building) {
-                                    built = new Built(key, at, ahead, farMap == null ? null : farMap.source(), true);
-                                }
-                            }));
+                    NavGraph.Refreshed refreshed = refresh(key, view, at, window, minY, maxY, farMap, invalidateAround,
+                            workers, usedFar, () -> generation.get() != myGeneration, !waiting ? null : ahead -> {
+                                Object source = usedFar.get();
+                                Minecraft.getInstance().execute(() -> {
+                                    if (generation.get() == myGeneration && building) {
+                                        built = new Built(key, at, ahead, source, true);
+                                    }
+                                });
+                            });
                     load.record(began, MonotonicTime.millis(), captureMillis, refreshed);
                     if (refreshed != null) {
                         farScale.observe(refreshed.field(), at);
@@ -552,36 +597,44 @@ final class NavGraphGuide {
                         return;
                     }
                     failures = 0;
-                    if (!refreshed.field().seeded() && refreshed.field().reachesGoal()
-                            && !edgeLoaded(at, window, view::chunkLoaded)) {
-                        awaitingEdge = new AwaitingEdge(key, at);
-                        LOGGER.debug("XaeroNav: the nav graph has no values because the chunks at the window edge have not "
-                                + "arrived yet, rebuilding when they do (center={}, window={})", at.toShortString(), window);
-                        Built shown = built;
-                        if (shown == null || !shown.key().equals(key) || covers(shown.field(), at)) {
-                            return;
-                        }
-                    }
-                    built = new Built(key, at, refreshed.field(), farMap == null ? null : farMap.source(), false);
+                    built = new Built(key, at, refreshed.field(), usedFar.get(), partial);
                     retargeted = false;
                 }));
     }
 
     /**
-     * 窓の四方の縁の真ん中のチャンクが揃っているか。サーバーは円に近い範囲しか送らないので、角は待っても届かない。
+     * 組む窓の半径。チャンクが届き切っていなければ、四方とも届いている所まで縮める。まだ組めるほど届いていなければ0。
+     *
+     * <p>目的地が窓の外のとき、値は窓の縁の床からしか入らない（{@link WindowField#seeded}）。届いていない所を含めて組むと、
+     * 縁が全部欠けていれば窓のどこにも値が無く、一部だけ欠けていれば先に届いた側の出口へ偏る。目的地が窓の中なら
+     * 値は目的地から入るので縮めない。
      */
-    static boolean edgeLoaded(BlockPos center, int window, LoadedArea.ChunkLoaded loaded) {
-        int chunkX = center.getX() >> 4;
-        int chunkZ = center.getZ() >> 4;
-        return loaded.test((center.getX() - window) >> 4, chunkZ) && loaded.test((center.getX() + window) >> 4, chunkZ)
-                && loaded.test(chunkX, (center.getZ() - window) >> 4)
-                && loaded.test(chunkX, (center.getZ() + window) >> 4);
+    private static int loadedWindow(Level level, Key key, BlockPos at) {
+        int window = key.window();
+        if (Math.max(Math.abs(key.goal().getX() - at.getX()), Math.abs(key.goal().getZ() - at.getZ())) <= window) {
+            return window;
+        }
+        int radius = loadedRadius(at, window, chunkLoaded(level));
+        return radius >= Math.min(MIN_LOADED_WINDOW, window) ? radius : 0;
     }
 
-    /** 値のある窓で、{@code at}がまだその中にいるか。 */
-    private static boolean covers(WindowField field, BlockPos at) {
-        return field.seeded() && Math.max(Math.abs(at.getX() - field.centerX()), Math.abs(at.getZ() - field.centerZ()))
-                < field.radius();
+    /**
+     * 中心から四方へ、チャンクが途切れず届いている距離（16ブロック刻み、{@code window}まで）。サーバーは円に近い範囲しか
+     * 送らないので、窓の角は見ない。
+     */
+    static int loadedRadius(BlockPos center, int window, LoadedArea.ChunkLoaded loaded) {
+        int x = center.getX();
+        int z = center.getZ();
+        int radius = 0;
+        while (radius < window) {
+            int next = Math.min(window, radius + 16);
+            if (!loaded.test((x - next) >> 4, z >> 4) || !loaded.test((x + next) >> 4, z >> 4)
+                    || !loaded.test(x >> 4, (z - next) >> 4) || !loaded.test(x >> 4, (z + next) >> 4)) {
+                break;
+            }
+            radius = next;
+        }
+        return radius;
     }
 
     private void logBuild(NavGraph.Refreshed refreshed, Key key, BlockPos at, @Nullable Far farMap, int workers) {
@@ -592,7 +645,7 @@ final class NavGraphGuide {
                 refreshed.sectionsBuilt(), refreshed.buildMillis(), refreshed.field().buildMillis(),
                 refreshed.field().edges(), refreshed.field().nodes(),
                 current == null ? 0 : current.bytes() >> 20, refreshed.field().bytes() >> 20,
-                key.window(), Runtime.getRuntime().maxMemory() >> 20, workers,
+                refreshed.field().radius(), Runtime.getRuntime().maxMemory() >> 20, workers,
                 farMap == null ? "straight line" : farMap.name(), "%.2f".formatted(farScale.scale()),
                 learned.size(), at.toShortString(), origin(refreshed.field(), at));
     }
@@ -621,8 +674,9 @@ final class NavGraphGuide {
     }
 
     /** 段取りの1本で走る。 */
-    private NavGraph.@Nullable Refreshed refresh(Key key, ChunkView view, BlockPos at, int minY, int maxY,
+    private NavGraph.@Nullable Refreshed refresh(Key key, ChunkView view, BlockPos at, int window, int minY, int maxY,
                                                  @Nullable Far farMap, boolean invalidateAround, int workers,
+                                                 AtomicReference<@Nullable Object> usedFar,
                                                  BooleanSupplier cancelled, @Nullable Consumer<WindowField> early) {
         NavGraph current = graph;
         boolean reusable = current != null && key.sameEdges(graphKey, current);
@@ -663,24 +717,18 @@ final class NavGraphGuide {
             farSource = null;
             farScale.reset();
         }
-        Object source = farMap == null ? null : farMap.source();
-        if (source != farSource || far == FarField.UNKNOWN) {
-            far = farMap == null ? FarField.straightLineTo(key.goal()) : farMap.make().get();
-            farSource = source;
-        }
-        int window = key.window();
         if (key.floored()) {
             current.floorBelow(at.getY());
         }
-        FarField seeds = farMap != null && farMap.forwardOnly() ? FarField.forwardOf(far, at.getX(), at.getY(), at.getZ())
-                : far;
-        if (farMap != null && farMap.learns()) {
-            seeds = learned.over(seeds);
-        }
+        Seeds seeds = new Seeds(key, farMap, at, early != null, usedFar, cancelled);
         current.keepCrossEdges(keepCrossEdges(XaeroNavConfig.INSTANCE.guideEdgeCache()));
         LoadedArea loaded = LoadedArea.chunks(at.getX(), at.getZ(), window, view::chunkLoaded);
         int aheadRadius = window * AHEAD_RADIUS_SEVENTHS / 7;
         if (early != null && fresh) {
+            // 縮めた窓は縁の外が届いていない。さらに狭めても寄せてもよい出口が減るだけなので、同じ窓の中で道に関わる所だけを先に組む
+            if (window < key.window()) {
+                aheadRadius = window;
+            }
             int[] center = NavGraph.aheadCenter(at.getX(), at.getZ(), key.goal().getX(), key.goal().getZ(), window,
                     aheadRadius);
             NavGraph.Refreshed ahead = current.refreshAhead(view::forGraphBuild, center[0], center[1], aheadRadius,
@@ -701,6 +749,77 @@ final class NavGraphGuide {
     }
 
     /**
+     * 窓の縁へ置く推定。{@link NavGraph}がセクションを組み終えるたびに引くので、組んでいる間に差し替わった推定が使われる。
+     * 段取りの1本だけが触る。
+     */
+    private final class Seeds implements Supplier<FarField> {
+        private final Key key;
+        private final @Nullable Far first;
+        private final BlockPos at;
+        private final boolean firstLine;
+        private final AtomicReference<@Nullable Object> used;
+        private final BooleanSupplier cancelled;
+        private @Nullable FarField current;
+        private long waitedSince;
+
+        Seeds(Key key, @Nullable Far first, BlockPos at, boolean firstLine, AtomicReference<@Nullable Object> used,
+              BooleanSupplier cancelled) {
+            this.key = key;
+            this.first = first;
+            this.at = at;
+            this.firstLine = firstLine;
+            this.used = used;
+            this.cancelled = cancelled;
+        }
+
+        @Override
+        public FarField get() {
+            Far farMap = current == null ? latest() : settled();
+            Object source = farMap == null ? null : farMap.source();
+            FarField shown = current;
+            if (shown != null && source == farSource) {
+                return shown;
+            }
+            if (source != farSource || far == FarField.UNKNOWN) {
+                far = farMap == null ? FarField.straightLineTo(key.goal()) : farMap.make().get();
+                farSource = source;
+            }
+            FarField seeds = farMap != null && farMap.forwardOnly()
+                    ? FarField.forwardOf(far, at.getX(), at.getY(), at.getZ()) : far;
+            if (farMap != null && farMap.learns()) {
+                seeds = learned.over(seeds);
+            }
+            used.set(source);
+            current = seeds;
+            return seeds;
+        }
+
+        private @Nullable Far latest() {
+            Latest latest = latestFar;
+            return latest != null && latest.key().equals(key) ? latest.far() : first;
+        }
+
+        /** 最初の線だけ、読み込み中の地図が推定へ入るのを待つ。 */
+        private @Nullable Far settled() {
+            Far farMap = latest();
+            if (!firstLine || farMap == null || !farMap.provisional()) {
+                return farMap;
+            }
+            if (waitedSince == 0L) {
+                waitedSince = MonotonicTime.millis();
+            }
+            while (farMap != null && farMap.provisional() && !cancelled.getAsBoolean()
+                    && MonotonicTime.millis() - waitedSince < FAR_WAIT_MILLIS) {
+                LockSupport.parkNanos(20_000_000L);
+                farMap = latest();
+            }
+            LOGGER.debug("XaeroNav: waited {}ms for the map before the first nav graph guide (map complete={})",
+                    MonotonicTime.millis() - waitedSince, farMap == null || !farMap.provisional());
+            return farMap;
+        }
+    }
+
+    /**
      * 目的地の高さだけが変わった。組みかけのガイドは古い高さへのものなので打ち切るが、組んだセクションは次の{@link #forGoal}で
      * 使い回す——作り直すと窓全体（約9,000セクション）を組むことになる。
      */
@@ -708,7 +827,7 @@ final class NavGraphGuide {
         generation.incrementAndGet();
         built = null;
         building = false;
-        awaitingEdge = null;
+        shrunk = null;
         retargeted = true;
         logGate.reset();
     }
@@ -721,8 +840,9 @@ final class NavGraphGuide {
         releaseAtMillis = MonotonicTime.millis() + KEEP_IDLE_MILLIS;
         generation.incrementAndGet();
         built = null;
+        latestFar = null;
         building = false;
-        awaitingEdge = null;
+        shrunk = null;
         rebuildRequested = false;
         stalled = false;
         retargeted = false;

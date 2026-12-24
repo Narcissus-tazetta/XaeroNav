@@ -371,7 +371,7 @@ public final class NavGraph {
     public @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
                                        LoadedArea loaded, FarField far, WindowRides rides, @Nullable BlockPos anchor,
                                        @Nullable Executor pool, int workers, BooleanSupplier cancelled) {
-        return refresh(views, centerX, centerZ, radius, loaded, far, rides, anchor, false, pool, workers, cancelled);
+        return refresh(views, centerX, centerZ, radius, loaded, () -> far, rides, anchor, pool, workers, cancelled);
     }
 
     /**
@@ -381,7 +381,27 @@ public final class NavGraph {
     public @Nullable Refreshed refreshAhead(Supplier<CellSource> views, int centerX, int centerZ, int radius,
                                             LoadedArea loaded, FarField far, WindowRides rides, BlockPos player,
                                             @Nullable Executor pool, int workers, BooleanSupplier cancelled) {
+        return refreshAhead(views, centerX, centerZ, radius, loaded, () -> far, rides, player, pool, workers, cancelled);
+    }
+
+    /**
+     * 窓の外の推定を、セクションを組み終えた時点のもので使う版。組んでいる間に推定が差し替わったら、新しい推定で道に関わる
+     * セクションを組み足してからガイドを作る。
+     *
+     * @param far 呼ぶたびにその時点の推定を返す。変わっていなければ同じものを返すこと
+     */
+    public @Nullable Refreshed refreshAhead(Supplier<CellSource> views, int centerX, int centerZ, int radius,
+                                            LoadedArea loaded, Supplier<FarField> far, WindowRides rides, BlockPos player,
+                                            @Nullable Executor pool, int workers, BooleanSupplier cancelled) {
         return refresh(views, centerX, centerZ, radius, loaded, far, rides, player, true, pool, workers, cancelled);
+    }
+
+    /** 窓の外の推定を、セクションを組み終えた時点のもので使う版（{@link #refreshAhead}）。 */
+    public @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
+                                       LoadedArea loaded, Supplier<FarField> far, WindowRides rides,
+                                       @Nullable BlockPos anchor, @Nullable Executor pool, int workers,
+                                       BooleanSupplier cancelled) {
+        return refresh(views, centerX, centerZ, radius, loaded, far, rides, anchor, false, pool, workers, cancelled);
     }
 
     /**
@@ -408,8 +428,8 @@ public final class NavGraph {
     }
 
     private @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
-                                        LoadedArea loaded, FarField far, WindowRides rides, @Nullable BlockPos anchor,
-                                        boolean ahead, @Nullable Executor pool, int workers,
+                                        LoadedArea loaded, Supplier<FarField> fars, WindowRides rides,
+                                        @Nullable BlockPos anchor, boolean ahead, @Nullable Executor pool, int workers,
                                         BooleanSupplier cancelled) {
         long began = MonotonicTime.millis();
         naturals.forgetIncomplete();
@@ -418,18 +438,31 @@ public final class NavGraph {
             retainWithin(centerX, centerZ, radius + RETAIN_MARGIN);
         }
         LongOpenHashSet skipped = new LongOpenHashSet();
-        long[] all = missingSections(centerX, centerZ, radius, loaded);
-        // 線路を走る手は疾走より速く、直線の下限が成り立たない
-        long[] missing = ahead && anchor != null && !rides.usable() ? worthwhile(all, far, anchor, skipped) : all;
         Parallel parallel = new Parallel(pool, workers);
-        boolean built = parallel.forEach(missing.length, SECTIONS_PER_VIEW, cancelled,
-                (from, to) -> build(views.get(), missing, from, to, loaded, cancelled));
-        if (!built) {
-            return null;
+        // 線路を走る手は疾走より速く、直線の下限が成り立たない
+        boolean narrowed = ahead && anchor != null && !rides.usable();
+        FarField far = narrowed ? fars.get() : null;
+        int sectionsBuilt = 0;
+        while (true) {
+            skipped.clear();
+            long[] all = missingSections(centerX, centerZ, radius, loaded);
+            long[] missing = narrowed ? worthwhile(all, far, anchor, skipped) : all;
+            boolean built = parallel.forEach(missing.length, SECTIONS_PER_VIEW, cancelled,
+                    (from, to) -> build(views.get(), missing, from, to, loaded, cancelled));
+            if (!built) {
+                return null;
+            }
+            sectionsBuilt += missing.length;
+            FarField latest = fars.get();
+            boolean settled = !narrowed || latest == far;
+            far = latest;
+            if (settled) {
+                break;
+            }
         }
         long buildMillis = MonotonicTime.millis() - began;
         WindowField field = field(centerX, centerZ, radius, far, rides, anchor, skipped, parallel, cancelled);
-        return field == null ? null : new Refreshed(field, missing.length, buildMillis);
+        return field == null ? null : new Refreshed(field, sectionsBuilt, buildMillis);
     }
 
     /**

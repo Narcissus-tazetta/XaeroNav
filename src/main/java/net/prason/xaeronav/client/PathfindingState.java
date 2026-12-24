@@ -344,6 +344,8 @@ public final class PathfindingState {
     private boolean awaitingNavGraph;
     // 航法グラフを待ちきれずに引いた線を出している（replanOnceNavGraphArrives）。クライアントスレッドだけが触る
     private boolean drawnWithoutNavGraph;
+    // その線の引き直しを最後に試したガイド
+    private @Nullable WindowField replanTriedWith;
     private long navGraphWaitStartedMillis;
     // 最後に経路を見直したガイドと、見直しで引き直した位置（REVIEW_RETRY_MOVE_BLOCKS）とそこでのガイドの値。クライアントスレッドだけが触る
     private @Nullable WindowField reviewedField;
@@ -1012,6 +1014,7 @@ public final class PathfindingState {
         this.navGraphGuide.clear();
         this.awaitingNavGraph = false;
         this.drawnWithoutNavGraph = false;
+        this.replanTriedWith = null;
         this.navGraphWaitStartedMillis = 0L;
         this.reviewedField = null;
         this.reviewReplannedAt = null;
@@ -1279,7 +1282,7 @@ public final class PathfindingState {
             } else {
                 prefetch.clear();
             }
-            if (navGraphGuide.edgeArrived(mc.level)) {
+            if (navGraphGuide.windowCanGrow(mc.level)) {
                 goalGuide(mc.level, mc.player, searchStart(mc.player), currentGoal,
                         ClientCompat.renderDistance(mc.options) * 16, false);
             }
@@ -2192,7 +2195,9 @@ public final class PathfindingState {
             awaitingNavGraph = true;
             return;
         }
-        drawnWithoutNavGraph = !navGraphGuided && (mayAwait || drawnWithoutNavGraph);
+        if (mayAwait && !navGraphGuided) {
+            drawnWithoutNavGraph = true;
+        }
 
         DetailPlan plan = climbing
                 ? DetailPlan.toSurface(start, surfaceY)
@@ -2459,6 +2464,9 @@ public final class PathfindingState {
         TickLaps.measure("regression check",
                 () -> noteRouteRegression(r.trigger(), r.forced(), r.start(), r.currentGoal(), committed));
         displayed = new DisplayedPath(committed, r.plan().mode(), r.plan().waypointIndex());
+        if (r.goalGuide() != null && r.goalGuide().navGraph()) {
+            drawnWithoutNavGraph = false;
+        }
     }
 
     /** 地上の詳細探索の結果から、再挑戦の予約と詰みの判定を進める。 */
@@ -2733,21 +2741,23 @@ public final class PathfindingState {
     }
 
     /**
-     * 航法グラフを待ちきれずに引いた線を、組み上がったガイドで1回だけ引き直す。投げたら{@code true}。
+     * 航法グラフを待ちきれずに引いた線を、組み上がったガイドで引き直す。投げたら{@code true}。
      *
      * <p>手がかり無しの線は予算を使い切った所で切れていて、向きも当てにならない。{@link #reviewAgainstNavGraph}は目的地が
-     * 窓の中に入るまで働かないので、ここで引き直さないと、遠い目的地ではその線を歩き切るまで残る。
+     * 窓の中に入るまで働かないので、ここで引き直さないと、遠い目的地ではその線を歩き切るまで残る。結果が採られなければ、
+     * 次に組み直されたガイドでもう一度試す。小さい窓のガイドで引いた線は対象にしない——窓全体で引き直すと、
+     * 良い線まで描き変わって進みが落ちた。
      */
     private boolean replanOnceNavGraphArrives(BlockPos currentGoal, PathResult result) {
         if (!drawnWithoutNavGraph || result.complete() || ticksSinceRecalc < MIN_RECALC_INTERVAL_TICKS) {
             return false;
         }
         WindowField field = navGraphGuide.latest(currentGoal);
-        if (field == null || !field.seeded()) {
+        if (field == null || !field.seeded() || field == replanTriedWith) {
             return false;
         }
-        drawnWithoutNavGraph = false;
-        LOGGER.debug("XaeroNav: the nav graph is ready, replanning the route drawn without it");
+        replanTriedWith = field;
+        LOGGER.debug("XaeroNav: the nav graph is ready, replanning the route drawn without it (window={})", field.radius());
         recalculate("nav graph ready");
         return true;
     }
@@ -2834,7 +2844,8 @@ public final class PathfindingState {
             double scale = prefetched ? NavGraphGuide.PREFETCH_VOXEL_FAR_SCALE : NavGraphGuide.VOXEL_FAR_SCALE;
             far = new NavGraphGuide.Far("3D coarse layer", voxel, () -> FarField.of(
                     (x, y, z) -> scale * voxel.estimate(x, y, z)), false,
-                    prefetched ? LearnedFar.Mode.RESIDUAL : LearnedFar.Mode.ABSOLUTE);
+                    prefetched ? LearnedFar.Mode.RESIDUAL : LearnedFar.Mode.ABSOLUTE,
+                    voxelGuide.awaitingMap());
         } else if (!navGraphEnabled) {
             return null;
         } else {
@@ -2848,18 +2859,19 @@ public final class PathfindingState {
                 double scale = map == null ? 1.0 : CoarseRouter.unknownMultiplier(map);
                 far = new NavGraphGuide.Far("straight line x" + String.format(Locale.ROOT, "%.1f", scale),
                         map == null ? currentGoal : map, () -> FarField.straightLineTo(currentGoal, scale), true,
-                        LearnedFar.Mode.NONE);
+                        LearnedFar.Mode.NONE, false);
             } else {
                 CoarseRides rides = longRouteRides();
                 // 地表を解いた推定はトロッコの線路を知らない。トロッコを持っていて覚えた線路がある回は層1のまま
                 CostToGo surface = rides.network().isEmpty() ? coarseRoutes.surfaceFarFor(currentGoal) : null;
                 if (surface != null) {
                     far = new NavGraphGuide.Far("surface grid", surface,
-                            () -> FarField.byGoal(FarField.of(surface), FarField.UNKNOWN), false, LearnedFar.Mode.NONE);
+                            () -> FarField.byGoal(FarField.of(surface), FarField.UNKNOWN), false, LearnedFar.Mode.NONE,
+                            false);
                 } else {
                     far = map == null ? null
                             : new NavGraphGuide.Far("layer 1", layer1Source(map, rides),
-                                    () -> layer1Far(map, currentGoal, rides), false, LearnedFar.Mode.NONE);
+                                    () -> layer1Far(map, currentGoal, rides), false, LearnedFar.Mode.NONE, false);
                 }
             }
         }
