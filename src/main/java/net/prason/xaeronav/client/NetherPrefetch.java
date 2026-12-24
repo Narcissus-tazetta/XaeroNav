@@ -79,6 +79,9 @@ final class NetherPrefetch {
     private static final long UNWIND_MILLIS = 5_000L;
     /** ワールドを閉じるとき、頼んだ生成が終わるのを待つ上限。 */
     private static final long SETTLE_MILLIS = 10_000L;
+
+    /** 閉じる前、サーバースレッドの仕事がこの間1つも来なければ生成は静まったとみなす（{@link #settle}）。 */
+    private static final long QUIET_MILLIS = 200L;
     private static final int SAMPLE_STEP = VoxelTerrain.FLOOR_SAMPLE_BLOCKS;
     /** 床として数える頭上の空き。1マスの隙間は立てない（bench {@code genHeadroom=2}）。 */
     private static final int HEADROOM = 2;
@@ -119,6 +122,8 @@ final class NetherPrefetch {
 
     /** サーバースレッドだけが触る。{@link #request}が最後に札を付けた先。 */
     private ServerSide requested = new ServerSide();
+    /** サーバースレッドだけが触る。いまのワールドで1度でも生成を頼んだか。 */
+    private boolean requestedAny;
     /** サーバースレッドだけが触る。{@code FULL}に届く前に札を外したチャンクと、その時刻。 */
     private final Long2LongOpenHashMap abandoned = new Long2LongOpenHashMap();
 
@@ -439,6 +444,7 @@ final class NetherPrefetch {
             ChunkPos pos = new ChunkPos(PackedXZ.x(chunk), PackedXZ.z(chunk));
             addTicket(nether.getChunkSource(), pos);
             requested = side;
+            requestedAny = true;
             side.waiting.add(chunk);
             side.since.put(chunk, MonotonicTime.millis());
         });
@@ -517,7 +523,9 @@ final class NetherPrefetch {
         });
         requested = new ServerSide();
         abandoned.clear();
-        if (nether == null || unfinished.isEmpty()) {
+        boolean everRequested = requestedAny;
+        requestedAny = false;
+        if (nether == null || !everRequested) {
             return;
         }
         ServerChunkCache cache = nether.getChunkSource();
@@ -536,6 +544,16 @@ final class NetherPrefetch {
         }
         for (long chunk : tickets) {
             removeTicket(cache, new ChunkPos(PackedXZ.x(chunk), PackedXZ.z(chunk)));
+        }
+        // チャンクが出来ても、生成が周りのチャンクを手放すのはその後。手放す前に保存へ渡すと上の形で止まる。
+        // 頼んだ分が全部届いていても残っていることがあるので、待つものが無くても飛ばさない
+        long quietSince = MonotonicTime.millis();
+        while (MonotonicTime.millis() - quietSince < QUIET_MILLIS && MonotonicTime.millis() - began < SETTLE_MILLIS) {
+            if (cache.pollTask()) {
+                quietSince = MonotonicTime.millis();
+            } else {
+                LockSupport.parkNanos(1_000_000L);
+            }
         }
         if (unfinished.isEmpty()) {
             LOGGER.debug("XaeroNav: finished generating {} nether chunks before the world closes ({}ms)", asked,
