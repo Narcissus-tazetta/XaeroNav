@@ -1,6 +1,9 @@
 package net.prason.xaeronav.platform.neoforge;
 
 //? neoforge {
+//? if >=26.3 {
+/*import com.mojang.blaze3d.systems.RenderSystem;
+*///?}
 //? if >=1.21.9 {
 /*import net.minecraft.client.Minecraft;
 import net.prason.xaeronav.client.ClientCompat;
@@ -23,11 +26,25 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.prason.xaeronav.client.NavCommandSink;
 import net.prason.xaeronav.client.XaeroNavClient;
 import net.prason.xaeronav.client.XaeroNavCommands;
+//? if >=26.3 {
+/*import org.joml.Matrix4fStack;
+*///?}
 
 /** NeoForgeのゲームイベントを、ローダー非依存の処理へ繋ぐだけの層。 */
 public final class NeoForgeEvents {
 
-    //? if >=1.21.6 {
+    //? if >=26.3 {
+    /*// NavBuffersは自分でレンダーパスを開く。AfterTranslucentBlocksはメインのパスが開いたまま呼ばれ、そこで描くと落ちる。
+    // 視点の回転はもうmodelViewから下ろされているので、描く間だけ積み直す
+    @SubscribeEvent
+    public void onRenderLevelStage(RenderLevelStageEvent.AfterLevel event) {
+        Matrix4fStack modelView = RenderSystem.getModelViewStack();
+        modelView.pushMatrix();
+        modelView.mul(event.getModelViewMatrix());
+        XaeroNavClient.PATH_RENDERER.render(event.getPoseStack(), ClientCompat.mainCamera(Minecraft.getInstance()));
+        modelView.popMatrix();
+    }
+    *///?} else if >=1.21.6 {
     /*// 段階ごとに別のイベントになった。PoseStackは単位行列で、視点の回転はmodelViewに積まれている
     @SubscribeEvent
     public void onRenderLevelStage(RenderLevelStageEvent.AfterTranslucentBlocks event) {
