@@ -618,6 +618,11 @@ final class NavGraphGuide {
         return radius >= Math.min(MIN_LOADED_WINDOW, window) ? radius : 0;
     }
 
+    /** {@code at}の周りに、最初の窓を組めるだけのチャンクが届いているか。 */
+    static boolean surroundingsLoaded(Level level, BlockPos at) {
+        return loadedRadius(at, MIN_LOADED_WINDOW, chunkLoaded(level)) >= MIN_LOADED_WINDOW;
+    }
+
     /**
      * 中心から四方へ、チャンクが途切れず届いている距離（16ブロック刻み、{@code window}まで）。サーバーは円に近い範囲しか
      * 送らないので、窓の角は見ない。

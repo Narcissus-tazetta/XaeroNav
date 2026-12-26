@@ -1277,7 +1277,8 @@ public final class PathfindingState {
             // 3D粗層は地図があるときだけ組まれる。地図が無ければ生成した床の受け手が無い
             if (XaeroPresence.mapPresent()) {
                 TickLaps.measure("nether prefetch",
-                        () -> prefetch.tick(mc, mc.player.blockPosition(), currentGoal, voxelGuide));
+                        () -> prefetch.tick(mc, mc.player.blockPosition(), currentGoal, voxelGuide,
+                                awaitingNavGraph && !NavGraphGuide.surroundingsLoaded(mc.level, mc.player.blockPosition())));
                 judgeNetherWaitOnFullWindow(mc.player, currentGoal);
             } else {
                 prefetch.clear();

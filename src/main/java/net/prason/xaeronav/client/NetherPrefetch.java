@@ -166,8 +166,11 @@ final class NetherPrefetch {
     /**
      * 毎tick。目的地がネザーで統合サーバーがあるときだけ頼む。届いた床は{@code voxel}へ渡す。
      * <b>メインスレッドから呼ぶこと。</b>
+     *
+     * @param yieldToPlayer 新しく頼むのを見合わせる。最初の線がプレイヤーの周りのチャンクを待っている間に頼むと、
+     *                      同じ生成ワーカーを取り合って線が遅れる（実機の未生成ネザー: 約2秒→約10秒）
      */
-    void tick(Minecraft mc, BlockPos player, BlockPos currentGoal, NetherVoxelGuide voxel) {
+    void tick(Minecraft mc, BlockPos player, BlockPos currentGoal, NetherVoxelGuide voxel, boolean yieldToPlayer) {
         IntegratedServer running = mc.getSingleplayerServer();
         if (running == null || mc.level == null || mc.level.dimension() != Level.NETHER
                 || !XaeroNavConfig.INSTANCE.netherPrefetchEnabled() || voxel.tooLarge()) {
@@ -196,7 +199,7 @@ final class NetherPrefetch {
             }
         }
         reorderIfMoved(player, currentGoal, voxel, false);
-        while (pending.size() < IN_FLIGHT && queueAt < queue.size()) {
+        while (!yieldToPlayer && pending.size() < IN_FLIGHT && queueAt < queue.size()) {
             long chunk = queue.getLong(queueAt++);
             if (wanted(chunk, voxel)) {
                 pending.add(chunk);
