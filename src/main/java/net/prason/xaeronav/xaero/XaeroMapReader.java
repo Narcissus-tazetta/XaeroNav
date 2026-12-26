@@ -487,9 +487,9 @@ public final class XaeroMapReader {
      * （{@code loaded}にも{@code pendingLoad}にも数えられない）のか。前者なら
      * {@link #requestLoad}で埋まるが、後者には打つ手が無い。
      *
-     * <p>{@code pendingLoad}が「ディスクにある数」ではないことに注意。Xaeroはリージョンを
-     * 読み込み終えると、その検出情報を捨てる（{@code MapLayer.removeRegionDetection}）。
-     * つまりこれは「ディスクにあって、まだ読み込んでいないもの」の数で、読み込みが進むほど減る。
+     * <p>{@code pendingLoad}が「ディスクにある数」ではないことに注意。Xaeroはリージョンの
+     * 器を作った時点（読み込みを頼んだとき）で、その検出情報を捨てる（{@code MapLayer.removeRegionDetection}）。
+     * つまりこれは「ディスクにあって、まだ読み込みを頼んでいないもの」の数で、<b>0でも読み終わったとは限らない</b>。
      */
     public record RegionStats(int inRange, int loaded, int pendingLoad, int loading) {
     }

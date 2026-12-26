@@ -54,7 +54,7 @@ final class CoarseRoutes {
     /**
      * 地図の読み込みを待つ引き直しを、1つの目的地について諦めるまでの回数。
      *
-     * <p>{@code pendingRegions}はXaeroが読み込みを終えるたびに減る（検出情報が捨てられる）ので、
+     * <p>{@code pendingRegions}は読み込みを頼んだ時点で減る（リージョンの器を作ると検出情報が捨てられる）ので、
      * 普通は数回で0になる。減らないまま回り続ける事態——要求がキューで捨てられる、リージョンが
      * 壊れていて読み込みが完了しない——に備えて上限を置く。ここが無いと、3秒ごとの全引き直しが
      * 目的地に着くまで止まらない。
@@ -123,6 +123,11 @@ final class CoarseRoutes {
     // 地図の読み込み待ちで引き直した回数（COARSE_MAP_RETRY_LIMIT）。クライアントスレッドだけが触る
     private int coarseMapRetries;
     private final MapGrowthWatch mapGrowth = new MapGrowthWatch();
+    private final SurroundingMapWatch surroundings = new SurroundingMapWatch();
+    // 始点の周りの地図が、今の長距離ルートを引いた後に届いた。次に地図を読むまで真。クライアントスレッドだけが触る
+    private boolean surroundingsArrived;
+    // surroundingsが数える範囲の中心と、レイヤーを選ぶ高さ。地図を読んだときと同じ条件で数え直すために覚える
+    private @Nullable BlockPos surroundingsAt;
     // 解いた長距離ルートに振る番号（CoarseRoute#lineage）。採用はメインスレッドだけが行う
     private long lineages;
 
@@ -232,13 +237,20 @@ final class CoarseRoutes {
      */
     boolean beginMapRetry(BlockPos goal) {
         CoarseRoute before = coarseRoute;
-        if (before == null || !before.goal().equals(goal) || before.pendingRegions() == 0
-                || coarseMapRetries >= COARSE_MAP_RETRY_LIMIT) {
+        if (before == null || !before.goal().equals(goal) || coarseMapRetries >= COARSE_MAP_RETRY_LIMIT
+                || (before.pendingRegions() == 0 && !surroundingsArrived && !surroundings.watching())) {
             return false;
         }
         // 精緻化の最中に引き直すと、その結果は由来元の不一致で捨てられる（cachedOrFreshRouteと同じ条件）
         if (refiningRoute != null || solvingCoarse != null || MonotonicTime.millis() < coarseMapRetryAfterMillis) {
             return false;
+        }
+        if (before.pendingRegions() == 0 && !surroundingsArrived) {
+            coarseMapRetryAfterMillis = MonotonicTime.millis() + COARSE_MAP_RETRY_INTERVAL_MILLIS;
+            surroundingsArrived = surroundings.arrived(knownAround(surroundingsAt));
+            if (!surroundingsArrived) {
+                return false;
+            }
         }
         coarseMapRetries++;
         // 引き直しの結果は同期でも裏で解いても採用のとき（adoptCoarseRoute）にログへ出す
@@ -291,6 +303,9 @@ final class CoarseRoutes {
         coarseMapRetryAfterMillis = 0L;
         coarseMapRetries = 0;
         mapGrowth.reset();
+        surroundings.reset();
+        surroundingsArrived = false;
+        surroundingsAt = null;
     }
 
     /**
@@ -334,8 +349,8 @@ final class CoarseRoutes {
         //
         // 継ぎ足しの側からは引き直さない。あちらの始点は経路の末端なので、そこを起点に長距離ルートを
         // 引き直すと手前の案内まで入れ替わる（下のgoalOrPointTowardの分岐と同じ理由）
-        return playerAnchored && cached.pendingRegions() > 0 && refiningRoute == null
-                && MonotonicTime.millis() >= coarseMapRetryAfterMillis;
+        return playerAnchored && refiningRoute == null && (surroundingsArrived
+                || (cached.pendingRegions() > 0 && MonotonicTime.millis() >= coarseMapRetryAfterMillis));
     }
 
     List<BlockPos> freshRoute(BlockPos start, BlockPos currentGoal, boolean boatAvailable,
@@ -378,12 +393,36 @@ final class CoarseRoutes {
                 }));
     }
 
+    /** いま{@code at}の周りで読めるセルの数。<b>メインスレッド専用</b>（{@link XaeroMapReader#readSurface}）。 */
+    private static int knownAround(BlockPos at) {
+        int side = 2 * SurroundingMapWatch.RADIUS_CHUNKS + 1;
+        return XaeroMapReader.readSurface((at.getX() >> 4) - SurroundingMapWatch.RADIUS_CHUNKS,
+                (at.getZ() >> 4) - SurroundingMapWatch.RADIUS_CHUNKS, side, side, at.getY()).knownCells();
+    }
+
+    /** 読んだ地図のうち、{@link #knownAround(BlockPos)}と同じ範囲で読めているセルの数。 */
+    private static int knownAround(CoarseMap map, BlockPos at) {
+        int known = 0;
+        for (int dz = -SurroundingMapWatch.RADIUS_CHUNKS; dz <= SurroundingMapWatch.RADIUS_CHUNKS; dz++) {
+            for (int dx = -SurroundingMapWatch.RADIUS_CHUNKS; dx <= SurroundingMapWatch.RADIUS_CHUNKS; dx++) {
+                if (map.floorCount((at.getX() >> 4) + dx, (at.getZ() >> 4) + dz) > 0) {
+                    known++;
+                }
+            }
+        }
+        return known;
+    }
+
     /** 長距離ルートの地図を読み、窓の外の推定がすぐ使えるように{@link #latestCoarseMap}へ置く。 */
     private CoarseRead readCoarseMapFor(BlockPos start, BlockPos currentGoal) {
         CoarseRead read = readCoarseMap(start, currentGoal);
         latestCoarseMap = read.map() == null ? null : new CoarseMapForGoal(currentGoal, read.map());
         coarseMapRetryAfterMillis = MonotonicTime.millis() + COARSE_MAP_RETRY_INTERVAL_MILLIS;
+        surroundingsArrived = false;
+        surroundings.reset();
         if (read.map() != null) {
+            surroundingsAt = new BlockPos(start.getX(), (start.getY() + currentGoal.getY()) / 2, start.getZ());
+            surroundings.onRead(knownAround(read.map(), surroundingsAt));
             TickLaps.measure("surface far read", () -> solveSurfaceFar(start, currentGoal));
         }
         return read;
