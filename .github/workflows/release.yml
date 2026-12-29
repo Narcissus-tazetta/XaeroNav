@@ -291,7 +291,7 @@ jobs:
         run: |
           python3 tools/release_notes.py "$RELEASE_VERSION"
           test "$(find build/libs -maxdepth 1 -name 'xaeronav-*.jar' | wc -l | tr -d ' ')" = "$(jq 'length' <<< "$RELEASE_NODES")"
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ needs.discover.outputs.tag }}
           name: ${{ needs.discover.outputs.tag }}
