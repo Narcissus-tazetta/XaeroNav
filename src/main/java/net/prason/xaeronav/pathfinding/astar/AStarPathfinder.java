@@ -1211,8 +1211,14 @@ public final class AStarPathfinder {
     /**
      * 掘ってもいない・自分で置いてもいない、元からある立てる床の上か。自分で置いた足場の上で終えると
      * {@link #trimUnfinishedPlacements}がその末尾を落とし、掘った床（経路の上では空気）は立てる床ではない。
+     * 水面（頭が水の外）も含める——海の上の窓では縁の帯に床が1つも無く、予算を使い切るまで終われない。
      */
     private boolean onNaturalFloor(PathNode node) {
+        if (CellData.water(view.cell(node.x, node.y, node.z))
+                && CellData.passableEmpty(view.cell(node.x, node.y + 1, node.z))) {
+            edits.prepare(node);
+            return CellData.water(pathCell(node, node.x, node.y, node.z));
+        }
         long natural = view.cell(node.x, node.y - 1, node.z);
         if (!CellData.standable(natural) || CellData.lava(natural)) {
             return false;

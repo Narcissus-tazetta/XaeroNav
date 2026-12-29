@@ -76,10 +76,10 @@ public final class PathfindingState {
     /** 着地できる地面を探す深さ（ブロック）。{@code StanceFinder.VERTICAL_SEARCH}に合わせる。 */
     private static final int LANDING_GROUND_SEARCH_BLOCKS = 32;
     /**
-     * ネザーの先読み生成中に、探索を窓の縁で終える帯の幅（{@link WindowEdge}）。目的地が窓の中心からこれより内側なら使わない
-     * （目的地そのものを狙えば足りる）。bench 4種48本（先読み50/秒・100/秒）で16を測った
+     * 探索を窓の縁で終える帯の幅（{@link WindowEdge}）。目的地が窓の中心からこれより内側なら使わない
+     * （目的地そのものを狙えば足りる）
      */
-    private static final int NETHER_EDGE_BAND_BLOCKS = 16;
+    private static final int EDGE_BAND_BLOCKS = 16;
 
     /** 到着表示を出しておく長さ（tick）。過ぎたら目的地ごと片付ける。 */
     private static final int ARRIVAL_DISPLAY_TICKS = 100;
@@ -2824,7 +2824,7 @@ public final class PathfindingState {
             return null;
         }
         boolean navGraphEnabled = XaeroNavConfig.INSTANCE.costToGoGuideEnabled();
-        // 先読み生成で窓が地形で埋まるネザー。窓全体の探索と縁で終える探索はこのときだけ（{@link GoalGuide#netherWindow}）
+        // 先読み生成で窓が地形で埋まるネザー。窓全体の探索はこのときだけ（{@link GoalGuide#netherWindow}）
         boolean prefetched = level.dimension() == Level.NETHER && prefetch.active();
         NavGraphGuide.Far far;
         CostToGo fallback = null;
@@ -2882,14 +2882,15 @@ public final class PathfindingState {
         // 窓の中の目的地が殻に繋がっていない回は使わない。窓全体の値が縁の外の推定だけから来る
         if (field != null && field.reachesGoal()) {
             Landing landing = level.dimension() == Level.END ? landing(level, field, from) : null;
-            return new GoalGuide(field, true, landing, prefetched, prefetched ? windowEdge(field, currentGoal) : null);
+            return new GoalGuide(field, true, landing, prefetched,
+                    level.dimension() == Level.END ? null : windowEdge(field, currentGoal));
         }
         return fallback == null ? null : new GoalGuide(fallback, false, null, false, null);
     }
 
-    /** 目的地が窓の縁の帯より外なら、その帯（{@link #NETHER_EDGE_BAND_BLOCKS}）。内側なら目的地を狙えば足りるので{@code null}。 */
+    /** 目的地が窓の縁の帯より外なら、その帯（{@link #EDGE_BAND_BLOCKS}）。内側なら目的地を狙えば足りるので{@code null}。 */
     private static @Nullable WindowEdge windowEdge(WindowField field, BlockPos goal) {
-        int edge = field.radius() - NETHER_EDGE_BAND_BLOCKS;
+        int edge = field.radius() - EDGE_BAND_BLOCKS;
         int fromCenter = Math.max(Math.abs(goal.getX() - field.centerX()), Math.abs(goal.getZ() - field.centerZ()));
         return fromCenter > edge ? new WindowEdge(field.centerX(), field.centerZ(), edge, field.radius()) : null;
     }
@@ -2996,8 +2997,7 @@ public final class PathfindingState {
      * @param netherWindow 先読み生成中のネザー。探索はプレイヤーを中心とする窓全体を見る（{@link #netherWindowBounds}）。
      *                     ガイドの道は始点と目的地を結ぶ帯から大きく外れることがある
      * @param edge         目的地を狙う探索を、窓の縁の帯の床で終えてよい（{@link WindowEdge}）。目的地が帯より内側なら{@code null}。
-     *                     先読み生成の無いネザーでは使わない: 地形を知らない窓のガイドは見積もりが過小で、縁まで解き切ると
-     *                     その過小な出口へ寄る（一点を狙う着地点では、生成なしのbenchで4種中3種が悪化した）
+     *                     ジ・エンドは{@code landing}を狙うので使わない
      */
     record GoalGuide(CostToGo costToGo, boolean navGraph, @Nullable Landing landing, boolean netherWindow,
                      @Nullable WindowEdge edge) {

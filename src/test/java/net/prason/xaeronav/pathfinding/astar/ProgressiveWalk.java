@@ -257,18 +257,31 @@ final class ProgressiveWalk {
         Carryover carried = Carryover.after(planned);
         try {
             PathResult result =
-                    executor.submit(view, from, goal, withWeight(LIVE_LIMITS, weight), true, 0, carried, wide).get();
+                    executor.submit(view, from, goal, withWeight(LIVE_LIMITS, weight), true, 0, carried, wide,
+                            edge(wide, goal)).get();
             if (!result.steps().isEmpty()) {
                 return result;
             }
-            return executor.submit(view, from, goal, withWeight(DEEP_LIVE_LIMITS, weight), true, 0, carried, wide)
-                    .get();
+            return executor.submit(view, from, goal, withWeight(DEEP_LIVE_LIMITS, weight), true, 0, carried, wide,
+                    edge(wide, goal)).get();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         } catch (ExecutionException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** 目的地が窓の外の間、探索を窓の縁から何ブロックの帯で終えるか（{@code PathfindingState#windowEdge}）。0なら終えない。 */
+    private static final int EDGE_BAND = Integer.getInteger("xaeronav.edgeBand", 16);
+
+    private static WindowEdge edge(CostToGo wide, BlockPos goal) {
+        if (EDGE_BAND == 0 || !(wide instanceof WindowField field)) {
+            return null;
+        }
+        int edge = field.radius() - EDGE_BAND;
+        int fromCenter = Math.max(Math.abs(goal.getX() - field.centerX()), Math.abs(goal.getZ() - field.centerZ()));
+        return fromCenter > edge ? new WindowEdge(field.centerX(), field.centerZ(), edge, field.radius()) : null;
     }
 
     private static SearchLimits withWeight(SearchLimits limits, double weight) {
