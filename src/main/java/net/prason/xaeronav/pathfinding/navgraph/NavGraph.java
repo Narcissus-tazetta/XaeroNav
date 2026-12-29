@@ -434,10 +434,11 @@ public final class NavGraph {
     }
 
     private @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
-                                        LoadedArea loaded, Supplier<FarField> fars, WindowRides rides,
+                                        LoadedArea loaded, Supplier<FarField> fars, WindowRides knownRides,
                                         @Nullable BlockPos anchor, boolean ahead, @Nullable Executor pool, int workers,
                                         BooleanSupplier cancelled) {
         long began = MonotonicTime.millis();
+        WindowRides rides = knownRides.within(centerX, centerZ, radius);
         naturals.forgetIncomplete();
         // 先に出す小さい窓の外にも、続けて組む窓全体で使うセクションが残っている（目的地が決まる前に組んだもの）
         if (!ahead) {

@@ -18,4 +18,18 @@ public record WindowRides(RailNetwork network, boolean carrying, LongSet parked)
     boolean usable() {
         return !network.isEmpty() && (carrying || !parked.isEmpty());
     }
+
+    /**
+     * 窓の中にレールが1本も無ければ{@link #NONE}。乗車があると組むセクションも確定させる値も絞れないので、
+     * トロッコを持っているだけで、線路から遠い所の最初の線まで遅くなる。
+     */
+    WindowRides within(int centerX, int centerZ, int radius) {
+        if (!usable()) {
+            return NONE;
+        }
+        boolean[] found = {false};
+        network.forEachIn(centerX - radius, centerZ - radius, centerX + radius, centerZ + radius,
+                (x, y, z, track) -> found[0] = true);
+        return found[0] ? this : NONE;
+    }
 }
