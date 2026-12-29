@@ -449,26 +449,21 @@ public final class NavGraph {
     }
 
     /**
-     * 目的地が決まる前に、窓のセクションだけを近い列から組む。ガイドは作らない。
+     * ガイドを作れるようになる前に、窓のセクションだけを組む。
      *
+     * @param destination 決まっていれば、プレイヤーとそこを結ぶ線に近い列から組む。{@code null}なら近い列から
      * @return 組んだ数。打ち切られたら負（組み終えたセクションは覚えている）
      */
     public int prepare(Supplier<CellSource> views, int centerX, int centerZ, int radius, LoadedArea loaded,
-                       @Nullable Executor pool, int workers, BooleanSupplier cancelled) {
+                       @Nullable BlockPos destination, @Nullable Executor pool, int workers,
+                       BooleanSupplier cancelled) {
         naturals.forgetIncomplete();
         retainWithin(centerX, centerZ, radius + RETAIN_MARGIN);
         LongArrayList missing = new LongArrayList(missingSections(centerX, centerZ, radius, loaded));
-        // 安定な並べ替えなので、同じ列のセクションは並んだまま（殻は列ごとに使い回す）
-        missing.sort((a, b) -> Long.compare(distanceSq(a, centerX, centerZ), distanceSq(b, centerX, centerZ)));
-        long[] keys = missing.toLongArray();
+        BlockPos center = new BlockPos(centerX, 0, centerZ);
+        long[] keys = alongTheWay(missing, center, destination == null ? center : destination);
         return new Parallel(pool, workers).forEach(keys.length, SECTIONS_PER_VIEW, cancelled,
                 (from, to) -> build(views.get(), keys, from, to, loaded, cancelled)) ? keys.length : -1;
-    }
-
-    private static long distanceSq(long key, int x, int z) {
-        long dx = BlockPos.getX(key) * SectionMoves.SIZE + SectionMoves.SIZE / 2 - x;
-        long dz = BlockPos.getZ(key) * SectionMoves.SIZE + SectionMoves.SIZE / 2 - z;
-        return dx * dx + dz * dz;
     }
 
     private @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,

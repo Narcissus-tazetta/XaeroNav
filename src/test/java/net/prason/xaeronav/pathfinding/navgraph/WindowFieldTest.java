@@ -198,7 +198,7 @@ class WindowFieldTest {
         BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
         NavGraph prepared = new NavGraph(new BlockPos(10, FLOOR_Y + 1, 50), cells.bounds().minY(), cells.bounds().maxY());
         LoadedArea everything = LoadedArea.square(32, 32, 1 << 20);
-        assertTrue(prepared.prepare(() -> cells, 32, 32, 40, everything, null, 1, () -> false) > 0);
+        assertTrue(prepared.prepare(() -> cells, 32, 32, 40, everything, null, null, 1, () -> false) > 0);
         assertFalse(prepared.dependsOnGoal());
         // 前の目的地のガイドを作った後でも、組み立て用の配列に残ったものが混ざらない
         prepared.keepCrossEdges(true);

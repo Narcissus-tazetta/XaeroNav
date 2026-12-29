@@ -295,6 +295,8 @@ final class NavGraphGuide {
     private volatile boolean retargeted;
     // 縮めて組んだ窓。チャンクが届いたら動いていなくても組み直す。メインスレッドだけが触る
     private @Nullable ShrunkWindow shrunk;
+    // 推定を待つ間に組み始めた目的地（prepareFor）。メインスレッドだけが触る
+    private @Nullable BlockPos preparedFor;
     // 直近の探索が前進できなかった。ワーカースレッド（whenComplete）が立て、forGoalが落とす
     private volatile boolean stalled;
     private long nextStallRebuildMillis;
@@ -874,6 +876,7 @@ final class NavGraphGuide {
         latestFar = null;
         building = false;
         shrunk = null;
+        preparedFor = null;
         rebuildRequested = false;
         stalled = false;
         retargeted = false;
@@ -893,6 +896,23 @@ final class NavGraphGuide {
      * <b>メインスレッドから呼ぶこと。</b>
      */
     void prepare(Level level, Player player, int renderRadius, MovementOptions options) {
+        prepare(level, player, null, renderRadius, options, rebuildWorkers(XaeroNavConfig.INSTANCE.routingMode()));
+    }
+
+    /**
+     * 目的地{@code goal}は決まったが、窓の外の推定がまだ出来ていない間に組んでおく。推定が無いと、どこが道に関わるかは
+     * 選べないので、目的地への直線に近い列から組む。推定が出来れば打ち切られ、残りは{@link #forGoal}が選んで組む。
+     * 毎tick呼んでよい。<b>メインスレッドから呼ぶこと。</b>
+     */
+    void prepareFor(Level level, Player player, BlockPos goal, int renderRadius, MovementOptions options) {
+        if (!goal.equals(preparedFor)) {
+            preparedFor = goal;
+            prepare(level, player, goal, renderRadius, options, WORKERS);
+        }
+    }
+
+    private void prepare(Level level, Player player, @Nullable BlockPos goal, int renderRadius, MovementOptions options,
+                         int workers) {
         // エンドの辺は目的地の向きに依存するので、先に組んでも使えない
         if (building || level.dimension() == Level.END || failedRecently()) {
             return;
@@ -903,7 +923,6 @@ final class NavGraphGuide {
         ChunkView view = ChunkView.capture(level, player, new SearchBounds(at.getX() - window, key.minY(),
                 at.getZ() - window, at.getX() + window, key.maxY(), at.getZ() + window), options);
         LoadedArea loaded = LoadedArea.chunks(at.getX(), at.getZ(), window, view::chunkLoaded);
-        int workers = rebuildWorkers(XaeroNavConfig.INSTANCE.routingMode());
         releaseAtMillis = MonotonicTime.millis() + KEEP_IDLE_MILLIS;
         WARMED_UP.set(true);
         long myGeneration = generation.incrementAndGet();
@@ -918,9 +937,9 @@ final class NavGraphGuide {
                         current.floorBelow(at.getY());
                     }
                     long began = MonotonicTime.millis();
-                    int built = current.prepare(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, pool, workers,
+                    int built = current.prepare(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, goal, pool, workers,
                             () -> generation.get() != myGeneration);
-                    LOGGER.debug("XaeroNav: nav graph prepared before a goal is set ({}ms, {})",
+                    LOGGER.debug("XaeroNav: nav graph prepared before the guide ({}ms, {})",
                             MonotonicTime.millis() - began, built < 0 ? "stopped" : "sections=" + built);
                 }, coordinator)
                 .whenComplete((ignored, error) -> {

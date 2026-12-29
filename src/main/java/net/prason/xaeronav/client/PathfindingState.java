@@ -2835,6 +2835,10 @@ public final class PathfindingState {
             CostToGo voxel = TickLaps.measure("3D coarse layer start",
                     () -> voxelGuide.forGoal(level, level.dimension(), player.blockPosition(), currentGoal,
                             XaeroNavConfig.INSTANCE.movementOptions().lavaBridgingEnabled()));
+            if (voxel == null && navGraphEnabled) {
+                navGraphGuide.prepareFor(level, player, currentGoal, renderRadius,
+                        XaeroNavConfig.INSTANCE.movementOptions());
+            }
             if (voxel == null || !navGraphEnabled) {
                 return voxel == null ? null : new GoalGuide(voxel, false, null, false, null);
             }
