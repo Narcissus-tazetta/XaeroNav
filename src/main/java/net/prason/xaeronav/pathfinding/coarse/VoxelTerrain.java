@@ -357,16 +357,21 @@ public final class VoxelTerrain {
         }
     }
 
-    private int directionBit(int from, int to) {
+    int directionBit(int from, int to) {
         int di = cellX(to) - cellX(from);
         int dj = cellY(to) - cellY(from);
         int dk = cellZ(to) - cellZ(from);
+        return directionBit(di, dj, dk);
+    }
+
+    /** 隣のセルへの向き（各軸-1〜1）を表すビット。{@link #walkable}へ渡す。 */
+    static int directionBit(int di, int dj, int dk) {
         return 1 << ((di + 1) * 9 + (dj + 1) * 3 + (dk + 1));
     }
 
-    /** 床セル{@code from}から隣の床セル{@code to}へ、地図の床をつたって歩いて移れるか。 */
-    boolean walkable(int from, int to) {
-        return (links[from] & directionBit(from, to)) != 0;
+    /** 床セル{@code from}からその向き（{@link #directionBit(int, int, int)}）の隣の床セルへ、地図の床をつたって歩いて移れるか。 */
+    boolean walkable(int from, int direction) {
+        return (links[from] & direction) != 0;
     }
 
     /** {@link #markFloor}で箱の中へ写せた床の数（診断用）。0なら地図から何も取れていない。 */
