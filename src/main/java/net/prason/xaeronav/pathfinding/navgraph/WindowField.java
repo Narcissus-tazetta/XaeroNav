@@ -104,14 +104,14 @@ public final class WindowField implements CostToGo {
     /** トロッコに乗ると値が下がったノードと、その乗車。{@link #descend}が辿る。 */
     private final Int2ObjectMap<Ride> rides;
 
-    /** 確定を打ち切った所の値。これ以上の値は下限でしかなく、確定値としては渡さない。打ち切らなければ無限。 */
-    private final double cutFloor;
+    /** 確定を打ち切ったときの、確定したノード。残りの値は下限でしかなく、確定値としては渡さない。打ち切らなければ{@code null}。 */
+    private final @Nullable BitSet settled;
 
     private WindowField(BlockPos goal, FarField far, Index index, MoveTable.View moves, double[] distance, int edges,
                         long buildMillis, long[] phaseMillis, boolean goalCut, boolean seeded, int centerX, int centerZ, int radius,
-                        Int2ObjectMap<Ride> rides, double cutFloor) {
+                        Int2ObjectMap<Ride> rides, @Nullable BitSet settled) {
         this.rides = rides;
-        this.cutFloor = cutFloor;
+        this.settled = settled;
         this.moves = moves;
         this.centerX = centerX;
         this.centerZ = centerZ;
@@ -167,7 +167,7 @@ public final class WindowField implements CostToGo {
         for (Ride ride : rides.values()) {
             rideBytes += 8L * ride.cells().length + 32;
         }
-        return 8L * distance.length + index.bytes() + rideBytes;
+        return 8L * distance.length + (settled == null ? 0 : settled.size() / 8) + index.bytes() + rideBytes;
     }
 
     /**
@@ -445,12 +445,54 @@ public final class WindowField implements CostToGo {
         }
     }
 
+    /**
+     * アンカーから各ノードまでの値段の下限（水平距離×{@link #rate}）。確定の順番に足すと、目的地からプレイヤーへ向かう帯だけが先に確定し、
+     * 道に関わらない側を解かずにプレイヤーの値が出る（A*と同じ理屈で、値そのものは変わらない）。
+     */
+    private static final class Toward {
+        private final int[] dx;
+        private final int[] dz;
+        /** グラフの移動のうち、水平1ブロックあたり最も安いもの。ボートや氷は疾走より安いので、疾走では下限にならない。 */
+        private final double rate;
+
+        Toward(Index index, MoveTable.View moves, int x, int z) {
+            double cheapest = Double.POSITIVE_INFINITY;
+            for (int m = 0; m < moves.cost.length; m++) {
+                double length = octile(Math.abs(moves.dx[m]), Math.abs(moves.dz[m]));
+                // 振っていない欄は0なので、ここで落ちる
+                if (length > 0) {
+                    cheapest = Math.min(cheapest, moves.cost[m] / length);
+                }
+            }
+            // 水平に動く移動が1つも無ければ下限は0
+            rate = Double.isFinite(cheapest) ? cheapest : 0.0;
+            dx = new int[index.slots()];
+            dz = new int[index.slots()];
+            for (int s = 0; s < dx.length; s++) {
+                dx[s] = BlockPos.getX(index.keys[s]) * SectionMoves.SIZE - x;
+                dz[s] = BlockPos.getZ(index.keys[s]) * SectionMoves.SIZE - z;
+            }
+        }
+
+        /** {@code packed}は{@link Index#tagSlots}の後の位置。 */
+        double from(int packed) {
+            int slot = packed >>> 12;
+            int x = Math.abs(dx[slot] + (packed & 15));
+            int z = Math.abs(dz[slot] + (packed >> 4 & 15));
+            return rate * octile(x, z);
+        }
+
+        private static double octile(int x, int z) {
+            return Math.max(x, z) + (ActionCosts.DIAGONAL_DISTANCE - 1.0) * Math.min(x, z);
+        }
+    }
+
     /** 組み立ての段。{@link #phaseMillis}の添字と対応する。 */
     public static final String[] PHASES = {"index", "count", "fill", "settle"};
 
     static @Nullable WindowField build(NavGraph graph, Buffers buffers, int centerX, int centerZ, int radius,
                                        FarField givenFar, WindowRides windowRides, @Nullable BlockPos anchor,
-                                       double margin, LongSet skipped, Parallel parallel,
+                                       double margin, boolean towardAnchor, LongSet skipped, Parallel parallel,
                                        BooleanSupplier cancelled) {
         long began = MonotonicTime.millis();
         BlockPos goal = graph.goal();
@@ -511,7 +553,8 @@ public final class WindowField implements CostToGo {
         Int2ObjectOpenHashMap<Ride> rides = new Int2ObjectOpenHashMap<>();
         // 乗車は値を下げて解き直すので、一度打ち切ると下がった先の値が揃わない
         int anchorId = anchor == null || windowRides.usable() ? -1 : nearestNode(index, anchor);
-        double cutFloor = assembly.solve(inMove, settled, rides, buffers, windowRides, anchorId, margin, parallel,
+        Toward toward = towardAnchor && anchorId >= 0 ? new Toward(index, moves, anchor.getX(), anchor.getZ()) : null;
+        double cutFloor = assembly.solve(inMove, settled, rides, buffers, windowRides, anchorId, margin, toward, parallel,
                 cancelled);
         if (Double.isNaN(cutFloor)) {
             return null;
@@ -519,14 +562,15 @@ public final class WindowField implements CostToGo {
         if (cutFloor != Double.POSITIVE_INFINITY) {
             for (int i = 0; i < n; i++) {
                 if (!settled.get(i) && Double.isFinite(distance[i])) {
-                    distance[i] = cutFloor;
+                    distance[i] = toward == null ? cutFloor : cutFloor - toward.from(position[i]);
                 }
             }
         }
+        boolean cut = cutFloor != Double.POSITIVE_INFINITY;
         long finished = MonotonicTime.millis();
         long[] phaseMillis = {indexed - began, countedAt - indexed, filledAt - countedAt, finished - filledAt};
         return new WindowField(goal, far, index, moves, distance, m + index.insideEdges, finished - began, phaseMillis,
-                goalInWindow && !assembly.goalEntered().get(), !settled.isEmpty(), centerX, centerZ, radius, rides, cutFloor);
+                goalInWindow && !assembly.goalEntered().get(), !settled.isEmpty(), centerX, centerZ, radius, rides, cut ? settled : null);
     }
 
     /** どの移動も水平に隣のセクションまでしか届かないか。届かない移動があると、同じ色の列が行き先を共有しうる。 */
@@ -745,13 +789,14 @@ public final class WindowField implements CostToGo {
          * @return 確定を打ち切った値（打ち切らなければ無限）。中断されたら{@link Double#NaN}
          */
         double solve(char[] inMove, BitSet settled, Int2ObjectOpenHashMap<Ride> rides, Buffers buffers,
-                     WindowRides windowRides, int anchor, double margin, Parallel parallel,
-                     BooleanSupplier cancelled) {
+                     WindowRides windowRides, int anchor, double margin, @Nullable Toward toward,
+                     Parallel parallel, BooleanSupplier cancelled) {
             double base = Double.POSITIVE_INFINITY;
             double top = Double.NEGATIVE_INFINITY;
             int seeds = 0;
-            for (double value : distance) {
-                if (Double.isFinite(value)) {
+            for (int i = 0; i < distance.length; i++) {
+                if (Double.isFinite(distance[i])) {
+                    double value = order(i, distance[i], toward);
                     base = Math.min(base, value);
                     top = Math.max(top, value);
                     seeds++;
@@ -766,10 +811,10 @@ public final class WindowField implements CostToGo {
             BucketQueue queue = buffers.queue((int) ((top - base) / width) + 1, seeds);
             for (int i = 0; i < distance.length; i++) {
                 if (Double.isFinite(distance[i])) {
-                    queue.push((int) ((distance[i] - base) / width), i);
+                    queue.push((int) ((order(i, distance[i], toward) - base) / width), i);
                 }
             }
-            double cutFloor = settle(queue, settled, inMove, base, width, anchor, margin, parallel, cancelled);
+            double cutFloor = settle(queue, settled, inMove, base, width, anchor, margin, toward, parallel, cancelled);
             if (!windowRides.usable() || Double.isNaN(cutFloor)) {
                 return cutFloor;
             }
@@ -786,11 +831,16 @@ public final class WindowField implements CostToGo {
                     settled.clear(node);
                     queue.push(Math.max(0, (int) ((distance[node] - base) / width)), node);
                 }
-                if (Double.isNaN(settle(queue, settled, inMove, base, width, -1, 0, parallel, cancelled))) {
+                if (Double.isNaN(settle(queue, settled, inMove, base, width, -1, 0, null, parallel, cancelled))) {
                     return Double.NaN;
                 }
             }
             return Double.POSITIVE_INFINITY;
+        }
+
+        /** ノードを確定させる順番の値。 */
+        private double order(int node, double value, @Nullable Toward toward) {
+            return toward == null ? value : value + toward.from(position[node]);
         }
 
         /**
@@ -805,7 +855,7 @@ public final class WindowField implements CostToGo {
          * @return 止めたバケットの下端（止めなければ無限）。中断されたら{@link Double#NaN}
          */
         double settle(BucketQueue queue, BitSet settled, char[] inMove, double base, double width, int anchor,
-                      double margin, Parallel parallel, BooleanSupplier cancelled) {
+                      double margin, @Nullable Toward toward, Parallel parallel, BooleanSupplier cancelled) {
             Frontier frontier = new Frontier();
             int cursor = 0;
             double limit = Double.POSITIVE_INFINITY;
@@ -828,9 +878,9 @@ public final class WindowField implements CostToGo {
                 }
                 // 小分け1つに収まるバケットは Parallel も1本で回すので、原子的な書き込みと集め直しの手間だけが残る
                 if (!concurrent || frontier.size <= NODES_PER_TASK || frontier.edges < PARALLEL_BUCKET_EDGES) {
-                    relaxInOrder(frontier, cursor, queue, settled, inMove, base, width);
-                } else if (!relaxInParallel(frontier, cursor, queue, settled, inMove, base, width, parallel,
-                        cancelled)) {
+                    relaxInOrder(frontier, cursor, queue, settled, inMove, base, width, toward);
+                } else if (!relaxInParallel(frontier, cursor, queue, settled, inMove, base, width, toward,
+                        parallel, cancelled)) {
                     return Double.NaN;
                 }
             }
@@ -839,7 +889,7 @@ public final class WindowField implements CostToGo {
 
         /** 1本で回す緩和。小さいバケット、または並べないとき。 */
         private void relaxInOrder(Frontier frontier, int bucket, BucketQueue queue, BitSet settled, char[] inMove,
-                                  double base, double width) {
+                                  double base, double width, @Nullable Toward toward) {
             Index index = this.index;
             MoveTable.View moves = this.moves;
             double[] distance = this.distance;
@@ -866,7 +916,7 @@ public final class WindowField implements CostToGo {
                         distance[p] = candidate;
                         // 丸めで同じバケットへ戻ってきた改善は、確定を取り消して解き直す
                         settled.clear(p);
-                        queue.push(Math.max(bucket, (int) ((candidate - base) / width)), p);
+                        queue.push(Math.max(bucket, (int) ((order(p, candidate, toward) - base) / width)), p);
                     }
                 }
                 for (int k = start[node]; k < start[node + 1]; k++) {
@@ -876,7 +926,7 @@ public final class WindowField implements CostToGo {
                     if (candidate < distance[p]) {
                         distance[p] = candidate;
                         settled.clear(p);
-                        queue.push(Math.max(bucket, (int) ((candidate - base) / width)), p);
+                        queue.push(Math.max(bucket, (int) ((order(p, candidate, toward) - base) / width)), p);
                     }
                 }
             }
@@ -889,7 +939,8 @@ public final class WindowField implements CostToGo {
          * @return 打ち切られたら{@code false}
          */
         private boolean relaxInParallel(Frontier frontier, int bucket, BucketQueue queue, BitSet settled,
-                                        char[] inMove, double base, double width, Parallel parallel,
+                                        char[] inMove, double base, double width, @Nullable Toward toward,
+                                        Parallel parallel,
                                         BooleanSupplier cancelled) {
             Index index = this.index;
             MoveTable.View moves = this.moves;
@@ -936,7 +987,7 @@ public final class WindowField implements CostToGo {
             for (int[] lowered : improved) {
                 for (int p : lowered) {
                     settled.clear(p);
-                    queue.push(Math.max(bucket, (int) ((distance[p] - base) / width)), p);
+                    queue.push(Math.max(bucket, (int) ((order(p, distance[p], toward) - base) / width)), p);
                 }
             }
             return true;
@@ -1183,7 +1234,7 @@ public final class WindowField implements CostToGo {
     public @Nullable Descent descend(int x, int y, int z, @Nullable Trail trail) {
         int id = index.resolveAbsolute(x, y, z);
         // 打ち切った値は下限なので、それを作った辺が無い。平らに並んだ所を行き来しうる
-        if (id < 0 || !(distance[id] < cutFloor)) {
+        if (id < 0 || !isExact(id)) {
             return null;
         }
         double inside = 0;
@@ -1350,9 +1401,9 @@ public final class WindowField implements CostToGo {
                 if (Math.floorMod(x, step) != 0 || Math.floorMod(z, step) != 0) {
                     continue;
                 }
-                double value = distance[index.offsets[s] + i];
-                if (value < cutFloor) {
-                    visitor.visit(x, baseY + (local[i] >> 8 & 15), z, value);
+                int id = index.offsets[s] + i;
+                if (isExact(id)) {
+                    visitor.visit(x, baseY + (local[i] >> 8 & 15), z, distance[id]);
                 }
             }
         }
@@ -1361,7 +1412,11 @@ public final class WindowField implements CostToGo {
     /** グラフのノードから直接引ける値。ノードでないか、目的地へ繋がらないか、確定を打ち切った先なら{@link Double#NaN}。 */
     public double exact(int x, int y, int z) {
         int id = index.resolveAbsolute(x, y, z);
-        return id >= 0 && distance[id] < cutFloor ? distance[id] : Double.NaN;
+        return id >= 0 && isExact(id) ? distance[id] : Double.NaN;
+    }
+
+    private boolean isExact(int id) {
+        return settled == null ? Double.isFinite(distance[id]) : settled.get(id);
     }
 
     @Override

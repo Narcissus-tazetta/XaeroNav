@@ -143,6 +143,8 @@ class WindowFieldTest {
         assertEquals(atOnce.sectionsBuilt(), ahead.sectionsBuilt() + rest.sectionsBuilt());
         double optimal = optimalCost(cells, player, goal);
         assertEquals(optimal, ahead.field().estimate(player.getX(), player.getY(), player.getZ()), optimal * 0.01);
+        assertEquals(atOnce.field().exact(player.getX(), player.getY(), player.getZ()),
+                ahead.field().exact(player.getX(), player.getY(), player.getZ()), 0.0);
         for (int x = 0; x < 64; x += 3) {
             for (int z = 0; z < 64; z += 3) {
                 assertEquals(atOnce.field().estimate(x, FLOOR_Y + 1, z), rest.field().estimate(x, FLOOR_Y + 1, z), 0.0,

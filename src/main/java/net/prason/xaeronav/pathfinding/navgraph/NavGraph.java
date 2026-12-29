@@ -293,6 +293,12 @@ public final class NavGraph {
      */
     private static final double AHEAD_SLACK_TICKS = 500.0;
 
+    /**
+     * 先に出すガイドで、プレイヤーを通る道よりどれだけ（tick）高くつく道まで値を確定させるか。プレイヤーへ向かう順に確定させる
+     * ので（{@link WindowField.Toward}）、窓全体の{@link WindowField#SETTLE_MARGIN_TICKS}より狭くてよい。
+     */
+    private static final double AHEAD_MARGIN_TICKS = 50.0;
+
     /** 推定が粗くて当てにならないので、プレイヤーと目的地からこの距離（ブロック）の中のセクションは必ず組む。 */
     private static final double AHEAD_KEEP_BLOCKS = 48.0;
 
@@ -461,7 +467,8 @@ public final class NavGraph {
             }
         }
         long buildMillis = MonotonicTime.millis() - began;
-        WindowField field = field(centerX, centerZ, radius, far, rides, anchor, skipped, parallel, cancelled);
+        WindowField field = fieldWithin(centerX, centerZ, radius, far, rides, anchor,
+                narrowed ? AHEAD_MARGIN_TICKS : WindowField.SETTLE_MARGIN_TICKS, narrowed, skipped, parallel, cancelled);
         return field == null ? null : new Refreshed(field, sectionsBuilt, buildMillis);
     }
 
@@ -484,22 +491,22 @@ public final class NavGraph {
     /** 試験用: {@code anchor}の値＋{@code margin}で確定を打ち切る版。 */
     @Nullable WindowField field(int centerX, int centerZ, int radius, FarField far, BlockPos anchor, double margin,
                                 BooleanSupplier cancelled) {
-        return fieldWithin(centerX, centerZ, radius, far, WindowRides.NONE, anchor, margin, LongSets.EMPTY_SET, Parallel.INLINE,
+        return fieldWithin(centerX, centerZ, radius, far, WindowRides.NONE, anchor, margin, false, LongSets.EMPTY_SET, Parallel.INLINE,
                 cancelled);
     }
 
     private @Nullable WindowField field(int centerX, int centerZ, int radius, FarField far, WindowRides rides,
                                         @Nullable BlockPos anchor, LongSet skipped, Parallel parallel,
                                         BooleanSupplier cancelled) {
-        return fieldWithin(centerX, centerZ, radius, far, rides, anchor, WindowField.SETTLE_MARGIN_TICKS, skipped,
+        return fieldWithin(centerX, centerZ, radius, far, rides, anchor, WindowField.SETTLE_MARGIN_TICKS, false, skipped,
                 parallel, cancelled);
     }
 
     private synchronized @Nullable WindowField fieldWithin(int centerX, int centerZ, int radius, FarField far,
                                                            WindowRides rides, @Nullable BlockPos anchor, double margin,
-                                                           LongSet skipped, Parallel parallel,
+                                                           boolean towardAnchor, LongSet skipped, Parallel parallel,
                                                            BooleanSupplier cancelled) {
-        return WindowField.build(this, fieldBuffers, centerX, centerZ, radius, far, rides, anchor, margin, skipped,
+        return WindowField.build(this, fieldBuffers, centerX, centerZ, radius, far, rides, anchor, margin, towardAnchor, skipped,
                 parallel, cancelled);
     }
 
