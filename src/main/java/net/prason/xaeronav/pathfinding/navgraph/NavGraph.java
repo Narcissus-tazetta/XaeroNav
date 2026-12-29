@@ -3,6 +3,7 @@ package net.prason.xaeronav.pathfinding.navgraph;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -266,6 +267,29 @@ public final class NavGraph {
         return total;
     }
 
+    /** 窓の外の推定の出どころ。組んでいる間に、読み終えた地図のものへ差し替わることがある。 */
+    @FunctionalInterface
+    public interface OutsideSource {
+
+        /** ガイドを作るのに使う推定。まもなく差し替わるなら待ってよい。変わっていなければ同じものを返すこと。 */
+        FarField get();
+
+        /** 組むセクションを選ぶのに使う、待たずに今ある推定。 */
+        default FarField now() {
+            return get();
+        }
+
+        /** 最後に渡した推定が差し替わったか。ワーカースレッドから並行に呼ばれる。 */
+        default boolean replaced() {
+            return false;
+        }
+
+        /** {@link #refreshAhead}が飛ばすまでの余裕。推定が粗いほど広く取る。 */
+        default double slackTicks() {
+            return AHEAD_SLACK_TICKS;
+        }
+    }
+
     /** {@link #refresh}の結果と、実機のログに出す内訳。 */
     public record Refreshed(WindowField field, int sectionsBuilt, long buildMillis) {
     }
@@ -291,7 +315,7 @@ public final class NavGraph {
      * <p>500では歩き通しの模型（全8地形32本）が絞らない先出しとすべて同じ経路になった。200では溶岩の海で描き変わりが
      * 3→6回に増え、900では組むセクションが増えて5コアで1秒を切らない。
      */
-    private static final double AHEAD_SLACK_TICKS = 500.0;
+    public static final double AHEAD_SLACK_TICKS = 500.0;
 
     /**
      * 先に出すガイドで、プレイヤーを通る道よりどれだけ（tick）高くつく道まで値を確定させるか。プレイヤーへ向かう順に確定させる
@@ -304,17 +328,17 @@ public final class NavGraph {
 
     /**
      * {@code keys}のうち、そこを通っても「プレイヤーからの直線を疾走＋目的地までの推定」がプレイヤーの推定の残り＋
-     * {@link #AHEAD_SLACK_TICKS}に収まるもの。残りは{@code skipped}へ入れる。プレイヤーの所の推定が無ければ絞らない。
+     * {@code slack}に収まるもの。残りは{@code skipped}へ入れる。プレイヤーの所の推定が無ければ絞らない。
      */
-    private long[] worthwhile(long[] keys, FarField far, BlockPos player, LongSet skipped) {
+    private long[] worthwhile(long[] keys, FarField far, double slack, BlockPos player, LongSet skipped) {
         double left = Double.POSITIVE_INFINITY;
         for (int dy = -4; dy <= 4; dy += 4) {
             left = Math.min(left, far.at(player.getX(), player.getY() + dy, player.getZ()));
         }
         if (!Double.isFinite(left)) {
-            return keys;
+            return alongTheWay(new LongArrayList(keys), player, goal);
         }
-        double limit = left + AHEAD_SLACK_TICKS;
+        double limit = left + slack;
         LongArrayList kept = new LongArrayList();
         for (long key : keys) {
             int x = BlockPos.getX(key) * SectionMoves.SIZE;
@@ -326,7 +350,23 @@ public final class NavGraph {
                 skipped.add(key);
             }
         }
-        return kept.toLongArray();
+        return alongTheWay(kept, player, goal);
+    }
+
+    /**
+     * プレイヤーと目的地を結ぶ線に近い列から並べる。推定が粗いうちは絞れずに組み始めるので、差し替わって選び直すまでに
+     * 組んだ分がなるべく無駄にならない。
+     */
+    private static long[] alongTheWay(LongArrayList keys, BlockPos player, BlockPos goal) {
+        // 安定な並べ替えなので、同じ列のセクションは並んだまま（殻は列ごとに使い回す）
+        keys.sort((a, b) -> Double.compare(detour(a, player, goal), detour(b, player, goal)));
+        return keys.toLongArray();
+    }
+
+    private static double detour(long key, BlockPos player, BlockPos goal) {
+        int x = BlockPos.getX(key) * SectionMoves.SIZE + SectionMoves.SIZE / 2;
+        int z = BlockPos.getZ(key) * SectionMoves.SIZE + SectionMoves.SIZE / 2;
+        return Math.hypot(x - player.getX(), z - player.getZ()) + Math.hypot(x - goal.getX(), z - goal.getZ());
     }
 
     /** 角が{@code (x, z)}のセクションの中心が{@code at}の近くか。 */
@@ -391,20 +431,18 @@ public final class NavGraph {
     }
 
     /**
-     * 窓の外の推定を、セクションを組み終えた時点のもので使う版。組んでいる間に推定が差し替わったら、新しい推定で道に関わる
-     * セクションを組み足してからガイドを作る。
-     *
-     * @param far 呼ぶたびにその時点の推定を返す。変わっていなければ同じものを返すこと
+     * 窓の外の推定を、セクションを組み終えた時点のもので使う版。組んでいる間に推定が差し替わったら、残りを新しい推定で
+     * 選び直す。
      */
     public @Nullable Refreshed refreshAhead(Supplier<CellSource> views, int centerX, int centerZ, int radius,
-                                            LoadedArea loaded, Supplier<FarField> far, WindowRides rides, BlockPos player,
+                                            LoadedArea loaded, OutsideSource far, WindowRides rides, BlockPos player,
                                             @Nullable Executor pool, int workers, BooleanSupplier cancelled) {
         return refresh(views, centerX, centerZ, radius, loaded, far, rides, player, true, pool, workers, cancelled);
     }
 
     /** 窓の外の推定を、セクションを組み終えた時点のもので使う版（{@link #refreshAhead}）。 */
     public @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
-                                       LoadedArea loaded, Supplier<FarField> far, WindowRides rides,
+                                       LoadedArea loaded, OutsideSource far, WindowRides rides,
                                        @Nullable BlockPos anchor, @Nullable Executor pool, int workers,
                                        BooleanSupplier cancelled) {
         return refresh(views, centerX, centerZ, radius, loaded, far, rides, anchor, false, pool, workers, cancelled);
@@ -434,7 +472,7 @@ public final class NavGraph {
     }
 
     private @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
-                                        LoadedArea loaded, Supplier<FarField> fars, WindowRides knownRides,
+                                        LoadedArea loaded, OutsideSource fars, WindowRides knownRides,
                                         @Nullable BlockPos anchor, boolean ahead, @Nullable Executor pool, int workers,
                                         BooleanSupplier cancelled) {
         long began = MonotonicTime.millis();
@@ -448,18 +486,24 @@ public final class NavGraph {
         Parallel parallel = new Parallel(pool, workers);
         // 線路を走る手は疾走より速く、直線の下限が成り立たない
         boolean narrowed = ahead && anchor != null && !rides.usable();
-        FarField far = narrowed ? fars.get() : null;
-        int sectionsBuilt = 0;
+        FarField far = narrowed ? fars.now() : null;
+        AtomicInteger sectionsBuilt = new AtomicInteger();
         while (true) {
             skipped.clear();
             long[] all = missingSections(centerX, centerZ, radius, loaded);
-            long[] missing = narrowed ? worthwhile(all, far, anchor, skipped) : all;
-            boolean built = parallel.forEach(missing.length, SECTIONS_PER_VIEW, cancelled,
-                    (from, to) -> build(views.get(), missing, from, to, loaded, cancelled));
-            if (!built) {
+            long[] missing = narrowed ? worthwhile(all, far, fars.slackTicks(), anchor, skipped) : all;
+            boolean built = parallel.forEach(missing.length, SECTIONS_PER_VIEW,
+                    () -> cancelled.getAsBoolean() || narrowed && fars.replaced(), (from, to) -> {
+                        sectionsBuilt.addAndGet(to - from);
+                        return build(views.get(), missing, from, to, loaded, cancelled);
+                    });
+            if (cancelled.getAsBoolean()) {
                 return null;
             }
-            sectionsBuilt += missing.length;
+            if (!built) {
+                far = fars.now();
+                continue;
+            }
             FarField latest = fars.get();
             boolean settled = !narrowed || latest == far;
             far = latest;
@@ -470,7 +514,7 @@ public final class NavGraph {
         long buildMillis = MonotonicTime.millis() - began;
         WindowField field = fieldWithin(centerX, centerZ, radius, far, rides, anchor,
                 narrowed ? AHEAD_MARGIN_TICKS : WindowField.SETTLE_MARGIN_TICKS, narrowed, skipped, parallel, cancelled);
-        return field == null ? null : new Refreshed(field, sectionsBuilt, buildMillis);
+        return field == null ? null : new Refreshed(field, sectionsBuilt.get(), buildMillis);
     }
 
     /**

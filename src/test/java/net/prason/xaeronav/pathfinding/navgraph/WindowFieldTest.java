@@ -154,6 +154,44 @@ class WindowFieldTest {
     }
 
     @Test
+    void aBetterEstimateArrivingWhileBuildingNarrowsWhatIsLeft() {
+        FakeCells cells = world(true);
+        BlockPos player = new BlockPos(10, FLOOR_Y + 1, 50);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        int radius = 160;
+        LoadedArea loaded = LoadedArea.square(32, 32, radius);
+        FarField late = FarField.straightLineTo(goal, 4.0);
+        NavGraph.Refreshed known = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY()).refreshAhead(
+                () -> cells, 32, 32, radius, loaded, late, WindowRides.NONE, player, null, 1, () -> false);
+        assertNotNull(known);
+
+        int[] polls = {0};
+        NavGraph graph = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY());
+        NavGraph.Refreshed switched = graph.refreshAhead(() -> cells, 32, 32, radius, loaded,
+                new NavGraph.OutsideSource() {
+                    private FarField shown = FarField.UNKNOWN;
+
+                    @Override
+                    public FarField get() {
+                        shown = polls[0] > 2 ? late : FarField.UNKNOWN;
+                        return shown;
+                    }
+
+                    @Override
+                    public boolean replaced() {
+                        return ++polls[0] > 2 && shown != late;
+                    }
+                }, WindowRides.NONE, player, null, 1, () -> false);
+        assertNotNull(switched);
+
+        int everything = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY())
+                .missingSections(32, 32, radius, loaded).length;
+        assertTrue(switched.sectionsBuilt() < everything, switched.sectionsBuilt() + " / " + everything);
+        assertEquals(known.field().estimate(player.getX(), player.getY(), player.getZ()),
+                switched.field().estimate(player.getX(), player.getY(), player.getZ()), 1e-9);
+    }
+
+    @Test
     void retargetingToAnotherColumnMatchesAFreshGraph() {
         // 目的地が決まる前に組んだグラフと、前の目的地のグラフを、次の目的地へ引き継ぐ
         FakeCells cells = world(true);

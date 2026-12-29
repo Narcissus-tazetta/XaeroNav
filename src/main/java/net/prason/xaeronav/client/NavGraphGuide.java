@@ -149,6 +149,12 @@ final class NavGraphGuide {
     private static final int AHEAD_RADIUS_SEVENTHS = 5;
 
     /**
+     * 現世で先に組むセクションを選ぶ余裕（{@link NavGraph#AHEAD_SLACK_TICKS}の代わり）。地表は見えているので推定の外れが小さく、
+     * 保存地形の14本すべてで500と同じ線のまま組む量が4分の3になった。ネザーで200にすると、溶岩の海で1,400tick遠回りする線が出た。
+     */
+    private static final double SURFACE_SLACK_TICKS = 200.0;
+
+    /**
      * JITを温めるために組む窓の半径。初回の組み立ては、JITが冷えたままだと温まった後の2.5倍かかる（実機の保存地形で
      * 2.3〜2.7秒 → 0.9秒）。半径64を1回組んでおくと初回が約28%縮み、128に広げても縮み方は変わらなかった。
      */
@@ -755,9 +761,10 @@ final class NavGraphGuide {
 
     /**
      * 窓の縁へ置く推定。{@link NavGraph}がセクションを組み終えるたびに引くので、組んでいる間に差し替わった推定が使われる。
-     * 段取りの1本だけが触る。
+     * 段取りの1本だけが触る。例外は{@link #replaced}で、組んでいるワーカーからも呼ばれる（段取りの1本はその間待っているので、
+     * 書き込みと重ならない）。
      */
-    private final class Seeds implements Supplier<FarField> {
+    private final class Seeds implements NavGraph.OutsideSource {
         private final Key key;
         private final @Nullable Far first;
         private final BlockPos at;
@@ -779,7 +786,26 @@ final class NavGraphGuide {
 
         @Override
         public FarField get() {
-            Far farMap = current == null ? latest() : settled();
+            return use(current == null ? latest() : settled());
+        }
+
+        @Override
+        public FarField now() {
+            return use(latest());
+        }
+
+        @Override
+        public boolean replaced() {
+            Far farMap = latest();
+            return (farMap == null ? null : farMap.source()) != farSource;
+        }
+
+        @Override
+        public double slackTicks() {
+            return key.floored() ? SURFACE_SLACK_TICKS : NavGraph.AHEAD_SLACK_TICKS;
+        }
+
+        private FarField use(@Nullable Far farMap) {
             Object source = farMap == null ? null : farMap.source();
             FarField shown = current;
             if (shown != null && source == farSource) {
