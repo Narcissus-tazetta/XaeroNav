@@ -214,7 +214,8 @@ final class Splice {
                 tuning.searchHorizontalMargin(), PathfindingState.verticalSearchMargin(level, false),
                 renderRadius);
         ChunkView view = TickLaps.measure("chunk capture",
-                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions()));
+                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions())
+                        .withBridgeRuns(host.bridgeRuns()));
         SearchLimits full = tuning.searchLimits();
         SearchLimits limits = new SearchLimits(Math.min(full.maxExpandedNodes(), SPLICE_MAX_EXPANDED_NODES),
                 full.timeLimitMillis(), full.heuristicWeight());

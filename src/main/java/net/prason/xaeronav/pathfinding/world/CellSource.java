@@ -168,6 +168,11 @@ public interface CellSource {
      */
     boolean strictLimits();
 
+    /** 案内が架けた橋の、セルごとの連続長。探索はこの続きから数える。 */
+    default BridgeRuns bridgeRuns() {
+        return BridgeRuns.NONE;
+    }
+
     /**
      * この探索で生成されうる下降移動のうち、1ブロックあたり最も安いもの（tick）。
      * {@link net.prason.xaeronav.pathfinding.astar.Heuristic}の下降成分の下限に使う。

@@ -286,7 +286,8 @@ final class SeamRepair {
                 tuning.searchHorizontalMargin(), PathfindingState.verticalSearchMargin(level, false),
                 renderRadius);
         ChunkView view = TickLaps.measure("chunk capture",
-                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions()));
+                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions())
+                        .withBridgeRuns(host.bridgeRuns()));
         SearchLimits full = tuning.searchLimits();
         // 予算は1区間と同じ。<b>頭打ちにしてはいけない</b>——6万で切ったところ、実機ログに
         // 「解き直しが繋ぎ目の先へ届かなかった (NODE_BUDGET)」が出て、ネザーの橋だらけの繋ぎ目が

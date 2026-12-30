@@ -3,6 +3,7 @@ package net.prason.xaeronav.client;
 import org.jspecify.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
+import net.prason.xaeronav.pathfinding.world.BridgeRuns;
 
 /**
  * {@link PathfindingState}が持つ、経路の差し替え部品（{@link SeamRepair}・{@link Splice}・{@link Extend}）が
@@ -17,6 +18,9 @@ interface PathHost {
 
     /** 表示中の経路を差し替える。 */
     void setDisplayed(PathfindingState.DisplayedPath path);
+
+    /** 案内が架けた橋の連続長。 */
+    BridgeRuns bridgeRuns();
 
     /** 探索中フラグを立て下げする。 */
     void setComputing(boolean computing);

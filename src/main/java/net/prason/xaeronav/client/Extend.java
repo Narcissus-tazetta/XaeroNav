@@ -399,7 +399,8 @@ final class Extend {
         PathfindingState.GoalGuide goalGuide = host.goalGuide(level, player, from, currentGoal, renderRadius);
         boolean navGraphGuided = goalGuide != null && goalGuide.navGraph();
         WindowField guideWindow = navGraphGuided ? (WindowField) goalGuide.costToGo() : null;
-        if (heldAtGuideWindow(level, player, from, playerAt, currentGoal, renderRadius, navGraphGuided, guideWindow)) {
+        if (heldAtGuideWindow(level, player, from, playerAt, currentGoal, renderRadius, navGraphGuided, guideWindow)
+                || heldBeforeTheVoid(level, player, from, playerAt, currentGoal, renderRadius, goalGuide)) {
             return;
         }
         PathfindingState.DetailTarget detail = PathfindingState.landingOr(goalGuide, currentGoal,
@@ -430,7 +431,8 @@ final class Extend {
                 : SearchBounds.around(level, from, target, tuning.searchHorizontalMargin(),
                         PathfindingState.verticalSearchMargin(level, false), renderRadius);
         ChunkView view = TickLaps.measure("chunk capture",
-                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions()));
+                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions())
+                        .withBridgeRuns(host.bridgeRuns()));
         SearchLimits limits = navGraphGuided ? PathfindingState.navGraphLimits(tuning.searchLimits())
                 : tuning.searchLimits();
 
@@ -598,6 +600,33 @@ final class Extend {
             return true;
         }
         return false;
+    }
+
+    /**
+     * ガイドの窓の中に末端の次の足場が無いので、継ぎ足しを止めておくべきか。止めたなら{@code true}。
+     *
+     * <p>窓の中心は組んだときのプレイヤーの位置なので、末端が縁に近いと、上限の内側で渡れる島でもまだ窓に入っていない。
+     * そのまま目的地を狙うと、渡れない扱いの遠回りを引いてしまう（実機のエンドで、56マス先の島を見落として200マス逸れた）。
+     */
+    private boolean heldBeforeTheVoid(Level level, Player player, BlockPos from, BlockPos playerAt, BlockPos currentGoal,
+                                      int renderRadius, PathfindingState.@Nullable GoalGuide goalGuide) {
+        if (goalGuide == null || !goalGuide.noFloorAhead()) {
+            return false;
+        }
+        WindowField window = (WindowField) goalGuide.costToGo();
+        boolean behind = Math.max(Math.abs(playerAt.getX() - window.centerX()), Math.abs(playerAt.getZ() - window.centerZ()))
+                > EXTEND_RETRY_MOVE_BLOCKS;
+        if (!behind) {
+            // 組み直しても同じ窓になる。歩いて進むのを待つ
+            blockExtend(from, playerAt);
+            return true;
+        }
+        if (BlockDistance.horizontal(playerAt, from) < EDGE_REBUILD_LEAD_BLOCKS) {
+            host.noteEdgeStarved();
+            host.goalGuide(level, player, from, currentGoal, renderRadius);
+        }
+        blockExtendUntilNextGuide(from, playerAt, window);
+        return true;
     }
 
     /**

@@ -158,6 +158,7 @@ public final class ChunkView implements CellSource {
     private final boolean deepFallPossible;
     private final int minBuildHeight;
     private final int maxBuildHeight;
+    private final BridgeRuns bridgeRuns;
     private final int minSection;
 
     /** {@code null}ならセルを覚えない（{@link #forGraphBuild}）。 */
@@ -180,8 +181,9 @@ public final class ChunkView implements CellSource {
                       int placedBlockBudget, int maxFallDamagePoints, int fatalFallBlocks,
                       boolean canMlgWaterBucket, boolean boatAvailable, boolean ridingBoat,
                       MinecartState minecart, MountState mount, boolean deepFallPossible, double minDescentTicksPerBlock, int minBuildHeight,
-                      int maxBuildHeight, int minSection, boolean cacheCells) {
+                      int maxBuildHeight, int minSection, boolean cacheCells, BridgeRuns bridgeRuns) {
         this.deepFallPossible = deepFallPossible;
+        this.bridgeRuns = bridgeRuns;
         this.chunks = chunks;
         this.totalChunksInBounds = totalChunksInBounds;
         this.bounds = bounds;
@@ -430,7 +432,7 @@ public final class ChunkView implements CellSource {
                 canPlaceBlocks, placedBlockBudget,
                 maxFallDamagePoints, fatalFallBlocks, canMlgWaterBucket, boatAvailable, ridingBoat,
                 minecart(level, player, bounds), mount(player), deepFallPossible, minDescentTicksPerBlock, GameCompat.minBuildHeight(level),
-                GameCompat.maxBuildHeight(level), GameCompat.minSection(level), true);
+                GameCompat.maxBuildHeight(level), GameCompat.minSection(level), true, BridgeRuns.NONE);
     }
 
     /** 箱にかかるチャンクのうち、読み込み済みのもの。 */
@@ -562,7 +564,7 @@ public final class ChunkView implements CellSource {
         return new ChunkView(chunks, totalChunksInBounds, bounds, copiedHotbar, hotbarEfficiency.clone(),
                 options, canPlaceBlocks, placedBlockBudget, maxFallDamagePoints, fatalFallBlocks,
                 canMlgWaterBucket, boatAvailable, ridingBoat, minecart, mount, deepFallPossible, minDescentTicksPerBlock,
-                minBuildHeight, maxBuildHeight, minSection, true);
+                minBuildHeight, maxBuildHeight, minSection, true, bridgeRuns);
     }
 
     /**
@@ -581,7 +583,21 @@ public final class ChunkView implements CellSource {
         return new ChunkView(chunks, totalChunksInBounds, bounds, copiedHotbar, hotbarEfficiency.clone(),
                 options, canPlaceBlocks, placedBlockBudget, maxFallDamagePoints, fatalFallBlocks,
                 canMlgWaterBucket, boatAvailable, ridingBoat, MinecartState.UNAVAILABLE, MountState.NONE, deepFallPossible,
-                minDescentTicksPerBlock, minBuildHeight, maxBuildHeight, minSection, false);
+                minDescentTicksPerBlock, minBuildHeight, maxBuildHeight, minSection, false, BridgeRuns.NONE);
+    }
+
+    /**
+     * 案内の橋の連続長を引き継ぐビュー。上限を厳守する設定でだけ効かせる——緩めてよい設定で数え続けると、架けた橋の
+     * 途中から引き直すたびに上限内の探索が空振りし、緩めた探索を待つ分だけ線が遅れる。
+     */
+    public ChunkView withBridgeRuns(BridgeRuns runs) {
+        if (!strictLimits()) {
+            return this;
+        }
+        return new ChunkView(chunks, totalChunksInBounds, bounds, hotbar, hotbarEfficiency,
+                options, canPlaceBlocks, placedBlockBudget, maxFallDamagePoints, fatalFallBlocks,
+                canMlgWaterBucket, boatAvailable, ridingBoat, minecart, mount, deepFallPossible, minDescentTicksPerBlock,
+                minBuildHeight, maxBuildHeight, minSection, true, runs.copy());
     }
 
     /**
@@ -595,7 +611,7 @@ public final class ChunkView implements CellSource {
         return new ChunkView(chunks, totalChunksInBounds, bounds, hotbar, hotbarEfficiency,
                 options.withoutDigging(), canPlaceBlocks, placedBlockBudget, maxFallDamagePoints, fatalFallBlocks,
                 canMlgWaterBucket, boatAvailable, ridingBoat, minecart, mount, deepFallPossible, minDescentTicksPerBlock,
-                minBuildHeight, maxBuildHeight, minSection, true);
+                minBuildHeight, maxBuildHeight, minSection, true, bridgeRuns);
     }
 
     /**
@@ -687,6 +703,11 @@ public final class ChunkView implements CellSource {
     @Override
     public boolean strictLimits() {
         return options.strictLimits();
+    }
+
+    @Override
+    public BridgeRuns bridgeRuns() {
+        return bridgeRuns;
     }
 
     @Override

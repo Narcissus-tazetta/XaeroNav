@@ -133,6 +133,11 @@ public final class AvoidedCellSource implements CellSource {
     }
 
     @Override
+    public BridgeRuns bridgeRuns() {
+        return source.bridgeRuns();
+    }
+
+    @Override
     public double minDescentTicksPerBlock() {
         return source.minDescentTicksPerBlock();
     }
