@@ -99,6 +99,8 @@ public final class PathfindingState {
 
     /** 目的地の列が読み込まれたかを見に行く間隔。見るたびに列を縦に走査するので毎tickは見ない。 */
     private static final int GOAL_RESOLVE_CHECK_TICKS = 20;
+    /** 足場の無い列の目的地を、架けた橋の高さへ揃え始める距離。 */
+    private static final double MIDAIR_GOAL_RAISE_BLOCKS = 32.0;
 
     /**
      * 打ち切られた経路の末端がこの距離まで近づいたら、その先を計算し直す（ブロック）。
@@ -338,6 +340,7 @@ public final class PathfindingState {
 
     private final LimitsWaiver limitsWaiver = new LimitsWaiver();
     private int ticksSinceGoalResolveCheck;
+    private int ticksSinceMidairGoalCheck;
     private volatile boolean computing;
     private volatile boolean arrived;
     // 地上へ出る経路が出せなかった地点。掘削を切っている・密閉された場所では中継区間そのものが
@@ -934,6 +937,34 @@ public final class PathfindingState {
     }
 
     /**
+     * 目的地が足場の無い列（奈落の上など）にあり、そこへ向けて架けた橋がそれより高ければ、目的地を橋の高さへ揃える。
+     * 揃えたなら{@code true}。
+     *
+     * <p>橋は下へは架けられないので、高い所から架け始めると真上まで行っても指定の高さへ降りられず、あと数マスで
+     * 「行けない」になる。足場の無い列の高さは地図の推定か大まかな指定で、その高さに意味は無い。
+     */
+    private boolean raiseMidairGoal(Level level, Player player) {
+        BlockPos current = goal;
+        DisplayedPath shown = displayed;
+        if (current == null || unresolvedGoal != null || flying || arrived
+                || ticksSinceMidairGoalCheck++ < GOAL_RESOLVE_CHECK_TICKS) {
+            return false;
+        }
+        ticksSinceMidairGoalCheck = 0;
+        BlockPos standing = player.blockPosition();
+        if (shown != null && shown.result().complete()
+                || BlockDistance.horizontal(standing, current) > MIDAIR_GOAL_RAISE_BLOCKS
+                || !GoalSpot.stuckAboveMidair(level, standing, current)) {
+            return false;
+        }
+        BlockPos raised = new BlockPos(current.getX(), standing.getY(), current.getZ());
+        LOGGER.info("XaeroNav: goal is in mid-air below the bridge, raised it to the bridge ({} -> {})",
+                current.toShortString(), raised.toShortString());
+        retargetGoal(raised);
+        return true;
+    }
+
+    /**
      * 目的地を同じ列の別の高さ（か、すぐ近くの列。{@link GoalSpot#SHORE_RADIUS_BLOCKS}）へ差し替える。{@link #setGoal}と違って、引いてある経路は消さない。
      *
      * <p>消すと航法グラフを窓全体から組み直すまで経路が出ない（実機のネザー: 寄せ直しから約19秒）。高さが変わっても
@@ -1351,7 +1382,7 @@ public final class PathfindingState {
                 // 電車が運んでいる間は歩きの経路に意味がない。引くと、動くたびに「経路から外れた」と引き直し続ける
                 return;
             }
-            if (resolveGoalOnceLoaded(mc.level)) {
+            if (resolveGoalOnceLoaded(mc.level) || raiseMidairGoal(mc.level, mc.player)) {
                 return;
             }
             if (nextLegAfterStop(mc.player)) {

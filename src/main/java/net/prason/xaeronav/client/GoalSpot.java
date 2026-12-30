@@ -151,6 +151,23 @@ final class GoalSpot {
         return true;
     }
 
+    /**
+     * {@code goal}の列に立てる所が無く、それより高い{@code standing}の真下にも、{@code goal}の高さまで降りられる足場が無いか。
+     */
+    static boolean stuckAboveMidair(Level level, BlockPos standing, BlockPos goal) {
+        if (standing.getY() <= goal.getY() || !standableAt(level, standing.getX(), standing.getY(), standing.getZ())
+                || level.getChunkSource().getChunkNow(goal.getX() >> 4, goal.getZ() >> 4) == null) {
+            return false;
+        }
+        for (int y = standing.getY() - 2; y >= goal.getY() - 1; y--) {
+            if (CellData.standable(CellData.flagsOf(level.getBlockState(new BlockPos(standing.getX(), y, standing.getZ()))))) {
+                return false;
+            }
+        }
+        return nearestStandableY(level, goal.getX(), goal.getZ(), goal.getY(), GameCompat.minBuildHeight(level) + 1,
+                standableTop(level, goal.getY())) == NO_STANDABLE;
+    }
+
     private static BlockPos offTree(Level level, BlockPos standable) {
         BlockPos ground = TreeGoal.groundBelow(level, standable);
         if (!ground.equals(standable)) {
