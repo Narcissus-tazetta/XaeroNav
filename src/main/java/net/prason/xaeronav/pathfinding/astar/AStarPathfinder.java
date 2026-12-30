@@ -240,6 +240,9 @@ public final class AStarPathfinder {
     /** 連続して架けてよい橋の長さ（ブロック）。0なら無制限。{@link CellSource#maxBridgeRunBlocks()}。 */
     final int maxBridgeRun;
 
+    /** 橋の上では着いたことにしない（{@link #reachedGoal}）。上限を外して届くかを確かめる探索では、橋の残りを気にしなくてよい。 */
+    private final boolean arrivesOnlyOffBridges;
+
     /**
      * 溶岩の上で効く橋の長さの上限（ブロック）。0なら無制限。{@link RunCaps#effectiveLavaBridgeRun()}が
      * {@link #maxBridgeRun}との厳しい方を選んだ後の値なので、ここでは単独で比べてよい。
@@ -522,6 +525,7 @@ public final class AStarPathfinder {
                             CostToGo costToGo, Tolerances tolerances, double placementCostScale) {
         RunCaps caps = tolerances.caps();
         this.placementCostTicks = ActionCosts.PLACE_BLOCK_AIM_TICKS * placementCostScale;
+        this.arrivesOnlyOffBridges = view.strictLimits() && !caps.equals(RunCaps.NONE);
         this.maxBridgeRun = caps.maxBridgeRunBlocks();
         this.maxLavaBridgeRun = caps.effectiveLavaBridgeRun();
         this.maxVoidBridgeRun = caps.effectiveVoidBridgeRun();
@@ -810,7 +814,7 @@ public final class AStarPathfinder {
         }
         // 橋の上で半径に入っても、残りを上限の内側で渡り切れるとは限らない。上限を厳守する設定では、そこで終えると
         // 橋の途中で行き止まる
-        if (view.strictLimits() && node.bridgeRun > 0) {
+        if (arrivesOnlyOffBridges && node.bridgeRun > 0) {
             return false;
         }
         // 球ではなく「水平の円柱」で見る。中間目標のYはチャンク代表高さや直線補間でしか決まって

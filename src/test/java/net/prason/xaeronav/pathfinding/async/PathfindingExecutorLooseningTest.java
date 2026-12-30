@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.AStarPathfinder;
+import net.prason.xaeronav.pathfinding.astar.CostToGo;
+import net.prason.xaeronav.pathfinding.astar.Carryover;
 import net.prason.xaeronav.pathfinding.astar.PathResult;
 import net.prason.xaeronav.pathfinding.astar.PathStep;
 import net.prason.xaeronav.pathfinding.astar.SearchLimits;
@@ -139,6 +141,20 @@ class PathfindingExecutorLooseningTest {
         assertTrue(result.limitsHeld(), "上限が理由だと残っていない");
     }
 
+    /** 中間目標が奈落の上にあっても、上限が無ければそこまで行けるなら上限のせいだと残す。 */
+    @Test
+    void strictLimitsSayWhyWhenTheWaypointIsOverTheVoid() throws Exception {
+        FakeCells cells = twoIslands(LARGE_ISLAND_RADIUS).strictLimits(true);
+        BlockPos start = new BlockPos(LARGE_ISLAND_RADIUS, 61, LARGE_ISLAND_RADIUS);
+        BlockPos waypoint = new BlockPos(LARGE_ISLAND_RADIUS + VOID_GAP - 5, 61, LARGE_ISLAND_RADIUS);
+
+        PathResult result = new PathfindingExecutor().submit(cells, start, waypoint, LIMITS, true, 4).get();
+
+        assertFalse(result.complete());
+        assertEquals(PathResult.Termination.NODE_BUDGET, result.termination());
+        assertTrue(result.limitsHeld(), "上限が理由だと残っていない");
+    }
+
     /** 上限を緩めても届かないなら、上限が手を捨てていても上限のせいとは言わない。 */
     @Test
     void strictLimitsAreNotBlamedForAGoalNothingCanReach() throws Exception {
@@ -187,6 +203,34 @@ class PathfindingExecutorLooseningTest {
         PathResult strict = new PathfindingExecutor().submit(tip.strictLimits(true), start, goal, LIMITS, true, 0).get();
         assertTrue(strict.steps().isEmpty());
         assertTrue(strict.limitsHeld(), "上限が理由だと残っていない");
+    }
+
+    /** 目的地が範囲の外で予算が先に尽きても、上限を外せば次の島へ進めるなら上限のせい。先に島が無ければ言わない。 */
+    @Test
+    void strictLimitsSayWhyWhenTheGoalIsOutOfSightAndTheBudgetRunsOut() throws Exception {
+        BlockPos start = new BlockPos(LARGE_ISLAND_RADIUS, 61, LARGE_ISLAND_RADIUS);
+        BlockPos goal = new BlockPos(900, 61, LARGE_ISLAND_RADIUS);
+        FakeCells islands = twoIslands(LARGE_ISLAND_RADIUS).strictLimits(true);
+        FakeCells alone = FakeCells.empty(islands.bounds()).canPlaceBlocks(true).maxBridgeRunBlocks(BRIDGE_RUN_CAP)
+                .strictLimits(true);
+        for (int x = 0; x <= LARGE_ISLAND_RADIUS; x++) {
+            for (int z = 0; z <= LARGE_ISLAND_RADIUS * 2; z++) {
+                alone.set(x, 60, z, FakeCells.BEDROCK);
+            }
+        }
+
+        // 範囲の外を狙う探索には、実機では航法グラフのガイドが付く。奈落を橋の値段、陸を徒歩の値段で測る
+        CostToGo guide = (x, y, z) -> 36.0 * Math.max(0, LARGE_ISLAND_RADIUS + VOID_GAP - Math.max(x, LARGE_ISLAND_RADIUS))
+                + 4.6 * (goal.getX() - x + Math.abs(z - goal.getZ()));
+
+        PathResult held = new PathfindingExecutor().submit(islands, start, goal, LIMITS, true, 0, Carryover.NONE, guide).get();
+        assertEquals(PathResult.Termination.NODE_BUDGET, held.termination());
+        assertTrue(longestBridgeRun(held) <= BRIDGE_RUN_CAP, "確かめるために引いた経路を返した");
+        assertTrue(held.limitsHeld(), "上限が理由だと残っていない");
+
+        PathResult nothingBeyond = new PathfindingExecutor().submit(alone, start, goal, LIMITS, true, 0, Carryover.NONE, guide).get();
+        assertEquals(PathResult.Termination.NODE_BUDGET, nothingBeyond.termination());
+        assertFalse(nothingBeyond.limitsHeld(), "先に足場が無いのに上限のせいにした");
     }
 
     /** 上限の内側で届くなら、厳守の設定でも普通に届き、上限のせいとは言わない。 */

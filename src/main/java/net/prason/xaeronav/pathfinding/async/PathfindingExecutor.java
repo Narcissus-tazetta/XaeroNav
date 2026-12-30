@@ -36,6 +36,7 @@ import net.prason.xaeronav.pathfinding.world.CellData;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.pathfinding.world.SearchBounds;
 import net.prason.xaeronav.pathfinding.world.StanceFinder;
+import net.prason.xaeronav.util.BlockDistance;
 import net.prason.xaeronav.util.MonotonicTime;
 import net.prason.xaeronav.util.DaemonThreads;
 
@@ -165,6 +166,9 @@ public final class PathfindingExecutor {
 
     /** {@link #limitsAreTheReason}に、持ち時間が残っていなくても渡す時間。 */
     private static final long LIMITS_PROBE_MILLIS = 250;
+
+    /** {@link #limitsStopTheAdvance}で、上限を外すと先へ進めると言うのに要る差（ブロック）。 */
+    private static final double LIMITS_PROBE_ADVANCE_BLOCKS = 16.0;
 
     /** {@link #lookAhead}の予算。ガイドどおりに進める地点は数百で着くので、それを超える地点では諦めて本来の探索を待つ。 */
     private static final int FIRST_LOOK_MAX_EXPANDED_NODES = 4_000;
@@ -299,7 +303,7 @@ public final class PathfindingExecutor {
                     costToGo, (pathfinder, c) -> {
                         pathfinder.windowEdge(edge);
                         return pathfinder.search(resolvedStart, resolvedGoal, c, carried, goalRadius);
-                    }, goalInsideBounds);
+                    }, goalInsideBounds ? null : resolvedGoal);
         });
     }
 
@@ -388,7 +392,7 @@ public final class PathfindingExecutor {
                         (pathfinder, c) -> {
                             pathfinder.windowEdge(edge);
                             return pathfinder.search(resolvedStart, resolvedGoal, c, Carryover.NONE, goalRadius);
-                        }, false);
+                        }, resolvedGoal);
             }
 
             if (firstLook != null) {
@@ -778,7 +782,7 @@ public final class PathfindingExecutor {
      */
     private static PathResult search(CellSource view, SearchLimits limits, long looseningDeadline,
                                      BooleanSupplier cancelled, CostToGo costToGo, SearchCall run) {
-        return search(view, limits, looseningDeadline, cancelled, costToGo, run, true);
+        return search(view, limits, looseningDeadline, cancelled, costToGo, run, null);
     }
 
     /**
@@ -792,17 +796,21 @@ public final class PathfindingExecutor {
      * 短い部分経路は質にも効く。ここは満額の予算で1回だけ解く。例外は、上限のせいで1手も出せないまま
      * 舐め尽くしたとき（{@link #loosenToMoveOn}）。
      *
-     * @param goalInsideBounds ゴールが探索範囲の中にあるか（{@link #goalInsideBounds}）
+     * @param goalOutside 探索範囲の外にあるゴール（{@link #goalInsideBounds}）。範囲の中なら{@code null}
      */
     private static PathResult search(CellSource view, SearchLimits limits, long looseningDeadline,
                                      BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
-                                     boolean goalInsideBounds) {
-        if (!goalInsideBounds) {
+                                     @Nullable BlockPos goalOutside) {
+        if (goalOutside != null) {
             AStarPathfinder pathfinder = new AStarPathfinder(view, limits, costToGo);
             PathResult result = run.search(pathfinder, cancelled);
             if (result.termination() == PathResult.Termination.EXHAUSTED && capBlocked(pathfinder)) {
                 result = view.strictLimits() ? result.withLimitsHeld()
                         : loosenToMoveOn(view, limits, looseningDeadline, cancelled, costToGo, run, pathfinder, result);
+            } else if (view.strictLimits() && capBlocked(pathfinder)
+                    && result.termination() != PathResult.Termination.CANCELLED && !reachedEdge(result)
+                    && limitsStopTheAdvance(view, limits, cancelled, costToGo, run, pathfinder, result, goalOutside)) {
+                result = result.withLimitsHeld();
             }
             return PathSafetyChecker.annotate(view, result);
         }
@@ -951,11 +959,36 @@ public final class PathfindingExecutor {
         // 進めるなら数百ノードで着くので、残りが無くても短い時間だけは確かめる。途中までの線があるときは、それを遅らせないよう短く済ませる
         long probeMillis = result.steps().isEmpty()
                 ? Math.max(LIMITS_PROBE_MILLIS, deadline - MonotonicTime.millis()) : LIMITS_PROBE_MILLIS;
-        // 緩める段を順に試すと、途中の段が予算を使い切ったところで終わる。知りたいのは上限が無ければ届くかだけなので、全部外す
+        return probeWithoutLimits(view, limits, probeMillis, cancelled, costToGo, run, blocked).complete();
+    }
+
+    /**
+     * 範囲の外のゴールへ近づけないのは、上限のせいか。
+     *
+     * <p>届くかどうかでは確かめられないので、上限を外した短い探索が、厳守した探索より先の足場まで行けるかで見る。部分経路は
+     * 架けかけの橋を岸まで戻してから返るので、先に足場が無い奈落では進んだことにならない。
+     */
+    private static boolean limitsStopTheAdvance(CellSource view, SearchLimits limits, BooleanSupplier cancelled,
+                                                CostToGo costToGo, SearchCall run, AStarPathfinder blocked,
+                                                PathResult result, BlockPos goal) {
+        PathResult probed = probeWithoutLimits(view, limits, LIMITS_PROBE_MILLIS, cancelled, costToGo, run, blocked);
+        if (probed.steps().isEmpty()) {
+            return false;
+        }
+        BlockPos held = result.steps().isEmpty() ? probed.steps().get(0).pos()
+                : result.steps().get(result.steps().size() - 1).pos();
+        BlockPos beyond = probed.steps().get(probed.steps().size() - 1).pos();
+        return BlockDistance.horizontal(beyond, goal) <= BlockDistance.horizontal(held, goal) - LIMITS_PROBE_ADVANCE_BLOCKS;
+    }
+
+    /** 上限を全部外して短く探す。緩める段を順に試すと、途中の段が予算を使い切ったところで終わる。 */
+    private static PathResult probeWithoutLimits(CellSource view, SearchLimits limits, long millis,
+                                                 BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
+                                                 AStarPathfinder blocked) {
         Tolerances noLimits = new Tolerances(RunCaps.NONE, loosenedFallDamagePoints(view), true, 0,
                 blocked.placementBlockedByEmptyInventory());
-        SearchLimits probe = new SearchLimits(limits.maxExpandedNodes(), probeMillis, limits.heuristicWeight());
-        return run.search(new AStarPathfinder(view, probe, costToGo, noLimits), cancelled).complete();
+        SearchLimits probe = new SearchLimits(limits.maxExpandedNodes(), millis, limits.heuristicWeight());
+        return run.search(new AStarPathfinder(view, probe, costToGo, noLimits), cancelled);
     }
 
     /**
