@@ -120,6 +120,11 @@ public final class NaturalColumns {
         return bits != null ? bits : scan(cells, chunkX, chunkZ, key);
     }
 
+    /** チャンクの列を読んで覚える。覚えていれば何もしない。 */
+    void read(CellSource cells, int chunkX, int chunkZ) {
+        chunkBits(cells, chunkX * 16, chunkZ * 16);
+    }
+
     /** 底が抜けた列に当たったか。そこだけは辺が目的地の向きに依存する（奈落の上の橋は目的地へ近づく向きにしか張られない）。 */
     private volatile boolean voidSeen;
 

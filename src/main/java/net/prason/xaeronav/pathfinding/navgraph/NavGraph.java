@@ -10,6 +10,7 @@ import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
@@ -19,6 +20,7 @@ import net.prason.xaeronav.pathfinding.astar.SectionMoves;
 import net.prason.xaeronav.pathfinding.cost.ActionCosts;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.util.MonotonicTime;
+import net.prason.xaeronav.util.PackedXZ;
 
 /**
  * 1つの目的地に対する航法グラフ。読み込み済みの範囲をセクション（16³）ごとに、探索と同じ移動生成で組んで覚える。
@@ -462,8 +464,30 @@ public final class NavGraph {
         LongArrayList missing = new LongArrayList(missingSections(centerX, centerZ, radius, loaded));
         BlockPos center = new BlockPos(centerX, 0, centerZ);
         long[] keys = alongTheWay(missing, center, destination == null ? center : destination);
-        return new Parallel(pool, workers).forEach(keys.length, SECTIONS_PER_VIEW, cancelled,
+        Parallel parallel = new Parallel(pool, workers);
+        return readColumns(views, keys, parallel, cancelled) && parallel.forEach(keys.length, SECTIONS_PER_VIEW, cancelled,
                 (from, to) -> build(views.get(), keys, from, to, loaded, cancelled)) ? keys.length : -1;
+    }
+
+    /**
+     * {@code keys}のセクションの殻が読むチャンクの列を、組む前に手分けして読む。組みながら読むと、並んだ列を組むスレッドが
+     * 同じチャンクを同時に読み始めて同じ仕事を重ねる（実機のエンドでは、橋の岸を後ろへ辿る{@link NaturalColumns#shore}で全スレッドが
+     * 同じチャンクの並びを辿り、初回の構築の半分が列の読み込みだった）。
+     */
+    private boolean readColumns(Supplier<CellSource> views, long[] keys, Parallel parallel, BooleanSupplier cancelled) {
+        LongLinkedOpenHashSet chunks = new LongLinkedOpenHashSet();
+        for (long key : keys) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    chunks.add(PackedXZ.pack(BlockPos.getX(key) + dx, BlockPos.getZ(key) + dz));
+                }
+            }
+        }
+        long[] order = chunks.toLongArray();
+        return parallel.forEach(order.length, 1, cancelled, (from, to) -> {
+            naturals.read(views.get(), PackedXZ.x(order[from]), PackedXZ.z(order[from]));
+            return true;
+        });
     }
 
     private @Nullable Refreshed refresh(Supplier<CellSource> views, int centerX, int centerZ, int radius,
@@ -487,8 +511,9 @@ public final class NavGraph {
             skipped.clear();
             long[] all = missingSections(centerX, centerZ, radius, loaded);
             long[] missing = narrowed ? worthwhile(all, far, fars.slackTicks(), anchor, skipped) : all;
-            boolean built = parallel.forEach(missing.length, SECTIONS_PER_VIEW,
-                    () -> cancelled.getAsBoolean() || narrowed && fars.replaced(), (from, to) -> {
+            BooleanSupplier interrupted = () -> cancelled.getAsBoolean() || narrowed && fars.replaced();
+            boolean built = readColumns(views, missing, parallel, interrupted) && parallel.forEach(missing.length,
+                    SECTIONS_PER_VIEW, interrupted, (from, to) -> {
                         sectionsBuilt.addAndGet(to - from);
                         return build(views.get(), missing, from, to, loaded, cancelled);
                     });
