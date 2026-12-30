@@ -162,6 +162,33 @@ class PathfindingExecutorLooseningTest {
         assertFalse(result.limitsHeld(), "緩めても届かないのに上限のせいにした");
     }
 
+    /**
+     * 目的地が読める範囲の外でも、上限のせいで1手も出ないなら緩めて次の島まで進む（実機のエンドで、架けた橋の途中から
+     * 先の案内が出なくなった形）。厳守の設定では進まず、上限のせいだと残す。
+     */
+    @Test
+    void loosensToReachTheNextIslandWhenTheGoalIsOutOfSight() throws Exception {
+        FakeCells cells = twoIslands(20);
+        // 出発の島を消して、上限の長さだけ残った橋の先端に立たせる
+        FakeCells tip = FakeCells.empty(cells.bounds()).canPlaceBlocks(true).maxBridgeRunBlocks(BRIDGE_RUN_CAP);
+        tip.set(20, 60, 20, FakeCells.BEDROCK);
+        for (int x = 20 + VOID_GAP + 1; x <= 48 + VOID_GAP; x++) {
+            for (int z = 0; z <= 40; z++) {
+                tip.set(x, 60, z, FakeCells.BEDROCK);
+            }
+        }
+        BlockPos start = new BlockPos(20, 61, 20);
+        BlockPos goal = new BlockPos(400, 61, 20);
+
+        PathResult result = new PathfindingExecutor().submit(tip, start, goal, LIMITS, true, 0).get();
+        assertFalse(result.steps().isEmpty(), "先へ進む線が出ない: " + result.termination());
+        assertTrue(result.steps().get(result.steps().size() - 1).pos().getX() > 20 + VOID_GAP, "次の島に着いていない");
+
+        PathResult strict = new PathfindingExecutor().submit(tip.strictLimits(true), start, goal, LIMITS, true, 0).get();
+        assertTrue(strict.steps().isEmpty());
+        assertTrue(strict.limitsHeld(), "上限が理由だと残っていない");
+    }
+
     /** 上限の内側で届くなら、厳守の設定でも普通に届き、上限のせいとは言わない。 */
     @Test
     void strictLimitsStillReachWhatFitsWithinThem() throws Exception {

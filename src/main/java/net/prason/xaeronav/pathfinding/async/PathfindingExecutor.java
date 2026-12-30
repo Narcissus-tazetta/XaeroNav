@@ -772,7 +772,8 @@ public final class PathfindingExecutor {
      * <p>それでも梯子を回すと、最初の探索は{@link #FIRST_PASS_PERCENT}しか使えないまま
      * 残りを2回の空振りに使う。返るのは40%の予算で引けた短い部分経路で、
      * <b>末端から継ぎ足す回数がそのぶん増える</b>——繋ぎ目こそが遠回りの出どころなので、
-     * 短い部分経路は質にも効く。ここは満額の予算で1回だけ解く。
+     * 短い部分経路は質にも効く。ここは満額の予算で1回だけ解く。例外は、上限のせいで1手も出せないまま
+     * 舐め尽くしたとき（{@link #loosenToMoveOn}）。
      *
      * @param goalInsideBounds ゴールが探索範囲の中にあるか（{@link #goalInsideBounds}）
      */
@@ -782,9 +783,9 @@ public final class PathfindingExecutor {
         if (!goalInsideBounds) {
             AStarPathfinder pathfinder = new AStarPathfinder(view, limits, costToGo);
             PathResult result = run.search(pathfinder, cancelled);
-            if (result.termination() == PathResult.Termination.EXHAUSTED && view.strictLimits()
-                    && capBlocked(pathfinder)) {
-                result = result.withLimitsHeld();
+            if (result.termination() == PathResult.Termination.EXHAUSTED && capBlocked(pathfinder)) {
+                result = view.strictLimits() ? result.withLimitsHeld()
+                        : loosenToMoveOn(view, limits, looseningDeadline, cancelled, costToGo, run, pathfinder, result);
             }
             return PathSafetyChecker.annotate(view, result);
         }
@@ -850,6 +851,41 @@ public final class PathfindingExecutor {
         }
         return refineQuality(view, limits, looseningDeadline, cancelled, costToGo, run,
                 PathSafetyChecker.annotate(view, result), pathfinder.carriedPlacedBlocks());
+    }
+
+    /**
+     * ゴールが範囲の外で、上限の内側を舐め尽くしても1手も出せなかったとき、上限を緩めて先へ進む部分経路を探す。
+     *
+     * <p>緩めてもゴールには届かないが、次の足場までは進める。緩めないと、奈落に架けた橋の途中で狙える着地点が無くなった
+     * ときに同じ場所で永久に止まる（実機のエンドで、橋の残りの長さが上限を超え「道が無い」になった）。
+     */
+    private static PathResult loosenToMoveOn(CellSource view, SearchLimits limits, long deadline,
+                                             BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
+                                             AStarPathfinder blocked, PathResult result) {
+        if (!result.steps().isEmpty()) {
+            return result;
+        }
+        boolean budgetBlocked = blocked.placedBudgetBlocked();
+        boolean emptyInventoryBlocked = blocked.placementBlockedByEmptyInventory();
+        List<Tolerances> stages = new ArrayList<>(
+                capStages(view, !view.avoidRiskyJumps(), budgetBlocked, emptyInventoryBlocked));
+        if (view.avoidRiskyJumps()) {
+            stages.addAll(capStages(view, true, budgetBlocked, emptyInventoryBlocked));
+        }
+        for (Tolerances tolerances : stages) {
+            long remainingMillis = deadline - MonotonicTime.millis();
+            if (remainingMillis <= 0 || cancelled.getAsBoolean()) {
+                break;
+            }
+            PathResult attempt = run.search(new AStarPathfinder(view, new SearchLimits(limits.maxExpandedNodes(),
+                    remainingMillis, limits.heuristicWeight()), costToGo, tolerances), cancelled);
+            LOGGER.debug("XaeroNav: loosened the limits to move on ({}, {}, expanded={}, steps={})", tolerances,
+                    attempt.termination(), attempt.expandedNodes(), attempt.steps().size());
+            if (!attempt.steps().isEmpty()) {
+                return attempt;
+            }
+        }
+        return result;
     }
 
     /** 設定の上限が、探索の手を1つでも捨てたか。 */
