@@ -455,6 +455,61 @@ class WindowFieldTest {
         assertEquals(optimal, field.exact(start.getX(), start.getY(), start.getZ()), optimal * 0.02);
     }
 
+    /** 奈落に浮く2つの島。床は区画のいちばん下にあり、すぐ下の区画は空気だけ。 */
+    private static FakeCells islands() {
+        FakeCells cells = FakeCells.empty(new SearchBounds(0, 0, 0, 79, 127, 47)).canPlaceBlocks(true)
+                .maxVoidBridgeRunBlocks(96);
+        for (int x = 0; x < 80; x++) {
+            for (int z = 0; z < 48; z++) {
+                if (x < 20 || x >= 50) {
+                    for (int y = 32; y <= 32 + x % 3; y++) {
+                        cells.set(x, y, z, FakeCells.STONE);
+                    }
+                }
+                if (x >= 8 && x < 30 && z > 20) {
+                    cells.set(x, 79, z, FakeCells.STONE);
+                }
+                if (x >= 60 && z < 10) {
+                    cells.set(x, 96, z, FakeCells.LAVA);
+                }
+            }
+        }
+        return cells;
+    }
+
+    @Test
+    void valuesOffTheGraphExtendFromTheNearestNodeAcrossSections() {
+        BlockPos goal = new BlockPos(72, 33, 24);
+        WindowField field = built(islands(), goal, 40, 24, 48).field(40, 24, 48, FarField.UNKNOWN, () -> false);
+        assertNotNull(field);
+        int compared = 0;
+        for (int x = 4; x < 76; x++) {
+            for (int y = 24; y < 40; y++) {
+                for (int z = 12; z < 20; z++) {
+                    if (!Double.isNaN(field.exact(x, y, z))) {
+                        continue;
+                    }
+                    double nearest = Double.POSITIVE_INFINITY;
+                    for (int nx = x - 3; nx <= x + 3; nx++) {
+                        for (int ny = y - 3; ny <= y + 3; ny++) {
+                            for (int nz = z - 3; nz <= z + 3; nz++) {
+                                double value = field.exact(nx, ny, nz);
+                                if (!Double.isNaN(value)) {
+                                    nearest = Math.min(nearest, value + Heuristic.estimate(x, y, z, nx, ny, nz));
+                                }
+                            }
+                        }
+                    }
+                    if (Double.isFinite(nearest)) {
+                        assertEquals(nearest, field.estimate(x, y, z), 0.0, "(" + x + ", " + y + ", " + z + ")");
+                        compared++;
+                    }
+                }
+            }
+        }
+        assertTrue(compared > 1000, "比べた点が少なすぎる: " + compared);
+    }
+
     @Test
     void refusesToGuideWhenTheGoalIsCutOff() {
         FakeCells cells = world(false);

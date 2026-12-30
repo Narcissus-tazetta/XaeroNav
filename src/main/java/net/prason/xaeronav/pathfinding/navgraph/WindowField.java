@@ -1454,13 +1454,31 @@ public final class WindowField implements CostToGo {
     /** {@link #NEAREST_REACH}以内のノードの値から延ばした値。無ければ{@link Double#POSITIVE_INFINITY}。 */
     private double nearest(int x, int y, int z) {
         double nearest = Double.POSITIVE_INFINITY;
-        for (int dx = -NEAREST_REACH; dx <= NEAREST_REACH; dx++) {
-            for (int dy = -NEAREST_REACH; dy <= NEAREST_REACH; dy++) {
-                for (int dz = -NEAREST_REACH; dz <= NEAREST_REACH; dz++) {
-                    int near = index.resolveAbsolute(x + dx, y + dy, z + dz);
-                    if (near >= 0 && Double.isFinite(distance[near])) {
+        // 1点ごとにセクションを引くと、奈落の上を広く探す探索の時間の6割がここになる。見る範囲に掛かる8つまでを1回ずつ引く
+        for (int sx = x - NEAREST_REACH >> 4; sx <= x + NEAREST_REACH >> 4; sx++) {
+            for (int sy = y - NEAREST_REACH >> 4; sy <= y + NEAREST_REACH >> 4; sy++) {
+                for (int sz = z - NEAREST_REACH >> 4; sz <= z + NEAREST_REACH >> 4; sz++) {
+                    int slot = index.slotOf.get(NavGraph.key(sx, sy, sz));
+                    if (slot >= 0 && index.sections[slot].nodes > 0) {
+                        nearest = Math.min(nearest, nearestIn(slot, sx << 4, sy << 4, sz << 4, x, y, z));
+                    }
+                }
+            }
+        }
+        return nearest;
+    }
+
+    /** {@link #nearest}のうち、原点が({@code originX},{@code originY},{@code originZ})のセクションの中のノードの分。 */
+    private double nearestIn(int slot, int originX, int originY, int originZ, int x, int y, int z) {
+        SectionEdges section = index.sections[slot];
+        double nearest = Double.POSITIVE_INFINITY;
+        for (int nx = Math.max(originX, x - NEAREST_REACH); nx <= Math.min(originX + 15, x + NEAREST_REACH); nx++) {
+            for (int ny = Math.max(originY, y - NEAREST_REACH); ny <= Math.min(originY + 15, y + NEAREST_REACH); ny++) {
+                for (int nz = Math.max(originZ, z - NEAREST_REACH); nz <= Math.min(originZ + 15, z + NEAREST_REACH); nz++) {
+                    int node = section.nodeOf(SectionEdges.local(nx, ny, nz));
+                    if (node >= 0 && Double.isFinite(distance[index.offsets[slot] + node])) {
                         nearest = Math.min(nearest,
-                                distance[near] + Heuristic.estimate(x, y, z, x + dx, y + dy, z + dz));
+                                distance[index.offsets[slot] + node] + Heuristic.estimate(x, y, z, nx, ny, nz));
                     }
                 }
             }
