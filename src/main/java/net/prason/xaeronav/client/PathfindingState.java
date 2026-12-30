@@ -14,8 +14,11 @@ import org.apache.logging.log4j.Logger;
 
 import org.apache.logging.log4j.LogManager;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.sounds.SoundEvents;
@@ -25,6 +28,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.phys.Vec3;
 import net.prason.xaeronav.config.XaeroNavConfig;
+import net.prason.xaeronav.pathfinding.world.MovementOptions;
 import net.prason.xaeronav.util.ChangeGate;
 import net.prason.xaeronav.util.MonotonicTime;
 import net.prason.xaeronav.pathfinding.astar.Carryover;
@@ -71,6 +75,9 @@ import net.prason.xaeronav.util.BlockDistance;
 public final class PathfindingState {
 
     public static final PathfindingState INSTANCE = new PathfindingState();
+
+    /** 上限越えを許可するコマンド。チャットのボタンも同じものを走らせる。 */
+    static final String ALLOW_COMMAND = "/xaeronav allow";
 
     private static final Logger LOGGER = LogManager.getLogger();
 
@@ -328,6 +335,8 @@ public final class PathfindingState {
     private volatile @Nullable FirstLook firstLook;
     /** 案内した橋の連続長。経路を引き直しても、架け終わった橋の続きから数えるために残す。 */
     private final BridgeRuns bridgeRuns = new BridgeRuns();
+
+    private final LimitsWaiver limitsWaiver = new LimitsWaiver();
     private int ticksSinceGoalResolveCheck;
     private volatile boolean computing;
     private volatile boolean arrived;
@@ -535,6 +544,11 @@ public final class PathfindingState {
         }
 
         @Override
+        public NavigationTuning tuning() {
+            return PathfindingState.this.tuning();
+        }
+
+        @Override
         public void noteEdgeStarved() {
             navGraphGuide.noteEdgeStarved();
         }
@@ -685,6 +699,7 @@ public final class PathfindingState {
             return null;
         }
         stops.clear();
+        limitsWaiver.clear();
         hop = null;
         detourOrigin = null;
         return beginLeg(goal);
@@ -993,10 +1008,39 @@ public final class PathfindingState {
         restartLeg(legRequested);
     }
 
+    /** チャットで尋ねた目的地に限り、設定の上限を超える経路も探す。尋ねた目的地へ向かっていなければ{@code false}。 */
+    boolean allowOverLimits() {
+        if (goal == null || !limitsWaiver.allow(legDestination())) {
+            return false;
+        }
+        LOGGER.info("XaeroNav: allowed routes over the limits for {}", legDestination().toShortString());
+        restartLeg(legRequested);
+        return true;
+    }
+
+    /** 今の目的地へ、設定に反して上限越えを許しているか。 */
+    boolean limitsWaived() {
+        return limitsWaiver.allows(legDestination());
+    }
+
+    private boolean strictLimits() {
+        return XaeroNavConfig.INSTANCE.strictLimits() && !limitsWaived();
+    }
+
+    /** 今の目的地へ向かう探索に許す手。先の区間（{@link LegPreview}）は許可の外なので設定のまま。 */
+    MovementOptions movementOptions() {
+        return XaeroNavConfig.INSTANCE.movementOptions(strictLimits());
+    }
+
+    private NavigationTuning tuning() {
+        return XaeroNavConfig.INSTANCE.navigationTuning(strictLimits());
+    }
+
     /** 案内を終える。経由地も消す。 */
     public void clear() {
         TransitGuide.INSTANCE.onLegChanged();
         stops.clear();
+        limitsWaiver.clear();
         hop = null;
         detourOrigin = null;
         legPreview.clear();
@@ -1418,9 +1462,24 @@ public final class PathfindingState {
         StuckReason notice = stuckTracker.takePendingNotice();
         if (notice != null) {
             // 判断はワーカースレッドで行われる。チャットへの出力はメインスレッド専用なのでここで拾う
-            GameCompat.tell(mc.player, TextCompat.translatable("hud.xaeronav.unreachable_notice",
-                    TextCompat.translatable(stuckHintKey(notice))), false);
+            if (notice == StuckReason.LIMITS_HELD) {
+                limitsWaiver.offer(legDestination());
+                GameCompat.tell(mc.player, limitsOffer(), false);
+            } else {
+                GameCompat.tell(mc.player, TextCompat.translatable("hud.xaeronav.unreachable_notice",
+                        TextCompat.translatable(stuckHintKey(notice))), false);
+            }
         }
+    }
+
+    private static Component limitsOffer() {
+        Component button = TextCompat.translatable("commands.xaeronav.limits_offer_accept").setStyle(Style.EMPTY
+                .withClickEvent(ChatCoordinateLinks.runCommand(ALLOW_COMMAND))
+                .withHoverEvent(ChatCoordinateLinks.showText(TextCompat.translatable("gui.xaeronav.limits_link.hover")))
+                .withUnderlined(true)
+                .withColor(ChatFormatting.AQUA));
+        return TextCompat.empty().append(TextCompat.translatable("commands.xaeronav.limits_offer")).append(" ")
+                .append(button);
     }
 
     /** 到着表示を出している間か。出し終えたら目的地ごと片付ける。 */
@@ -2221,7 +2280,7 @@ public final class PathfindingState {
                 ? DetailPlan.toSurface(start, surfaceY)
                 : detailPlan(level, start, currentGoal, renderRadius, boatAvailable, goalGuide, navGraphGuided);
         BlockPos target = plan.target();
-        NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning();
+        NavigationTuning tuning = tuning();
         SearchMargin margin = searchMargin(forced, climbing, start, target, renderRadius,
                 tuning.searchHorizontalMargin());
         SearchBounds bounds = detailBounds(level, start, target, renderRadius, margin, goalGuide, navGraphGuided);
@@ -2883,7 +2942,7 @@ public final class PathfindingState {
                             XaeroNavConfig.INSTANCE.movementOptions().lavaBridgingEnabled()));
             if (voxel == null && navGraphEnabled) {
                 navGraphGuide.prepareFor(level, player, currentGoal, renderRadius,
-                        XaeroNavConfig.INSTANCE.movementOptions());
+                        movementOptions());
             }
             if (voxel == null || !navGraphEnabled) {
                 return voxel == null ? null : new GoalGuide(voxel, false, null, false, null, false);
@@ -2928,14 +2987,14 @@ public final class PathfindingState {
         }
         WindowField field = TickLaps.measure("nav graph start",
                 () -> navGraphGuide.forGoal(level, player, currentGoal, renderRadius,
-                        XaeroNavConfig.INSTANCE.movementOptions(), far, windowRides(level, player, renderRadius)));
+                        movementOptions(), far, windowRides(level, player, renderRadius)));
         // 窓の中の目的地が殻に繋がっていない回は使わない。窓全体の値が縁の外の推定だけから来る
         if (field != null && field.reachesGoal()) {
-            Landing landing = level.dimension() == Level.END ? landing(level, field, from) : null;
+            Landing landing = level.dimension() == Level.END ? landing(level, field, from, strictLimits()) : null;
             WindowEdge edge = windowEdge(field, currentGoal);
             boolean end = level.dimension() == Level.END;
             return new GoalGuide(field, true, landing, prefetched, end ? null : edge,
-                    end && XaeroNavConfig.INSTANCE.strictLimits() && landing == null && edge != null);
+                    end && strictLimits() && landing == null && edge != null);
         }
         return fallback == null ? null : new GoalGuide(fallback, false, null, false, null, false);
     }
@@ -3008,7 +3067,8 @@ public final class PathfindingState {
      * 橋1本が数千tickかかる島渡りでは陸を少し歩くだけの経路か0手になる（実機で「実到達0ブロック」が続いた）。
      * 窓の中の最適な道はガイドが知っているので、その上の着地点を狙えば橋ごと届く（実機の保存地形12地点すべて、展開265〜58,331ノード）。
      */
-    private static @Nullable Landing landing(Level level, WindowField field, BlockPos from) {
+    private static @Nullable Landing landing(Level level, WindowField field, BlockPos from,
+                                             boolean strictLimits) {
         BlockPos[] landed = {null};
         BlockPos[] last = {null};
         WindowField.Descent descent = field.descend(from.getX(), from.getY(), from.getZ(), (x, y, z) -> {
@@ -3022,7 +3082,7 @@ public final class PathfindingState {
         // 上限を厳守する設定では渡り切れると分かった橋しか狙わない。奈落の途中を狙うと、向こう岸までの残りが上限を超えて
         // いても架け始め、橋の上で行き止まる
         boolean foundFloor = landed[0] != null && !landed[0].equals(from);
-        BlockPos target = foundFloor || XaeroNavConfig.INSTANCE.strictLimits() ? landed[0] : last[0];
+        BlockPos target = foundFloor || strictLimits ? landed[0] : last[0];
         if (descent == null || descent.reachedGoal() || target == null || target.equals(from)) {
             return null;
         }

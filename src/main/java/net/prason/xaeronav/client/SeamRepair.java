@@ -16,7 +16,6 @@ import org.apache.logging.log4j.LogManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
-import net.prason.xaeronav.config.XaeroNavConfig;
 import net.prason.xaeronav.pathfinding.astar.Carryover;
 import net.prason.xaeronav.pathfinding.astar.NavigationTuning;
 import net.prason.xaeronav.pathfinding.astar.PathLoops;
@@ -281,7 +280,7 @@ final class SeamRepair {
         BlockPos fromPos = steps.get(sectionFrom - 1).pos();
         BlockPos toPos = steps.get(sectionTo).pos();
         double current = stepsCost(steps, sectionFrom, sectionTo);
-        NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning();
+        NavigationTuning tuning = host.tuning();
         SearchBounds bounds = SearchBounds.around(level, fromPos, toPos,
                 tuning.searchHorizontalMargin(), PathfindingState.verticalSearchMargin(level, false),
                 renderRadius);

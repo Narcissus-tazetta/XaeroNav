@@ -3,6 +3,7 @@ package net.prason.xaeronav.client;
 import org.jspecify.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
+import net.prason.xaeronav.pathfinding.astar.NavigationTuning;
 import net.prason.xaeronav.pathfinding.world.BridgeRuns;
 
 /**
@@ -21,6 +22,9 @@ interface PathHost {
 
     /** 案内が架けた橋の連続長。 */
     BridgeRuns bridgeRuns();
+
+    /** 今の目的地へ向かう探索に渡す値一式。目的地ごとの上限越えの許可を含む。 */
+    NavigationTuning tuning();
 
     /** 探索中フラグを立て下げする。 */
     void setComputing(boolean computing);

@@ -426,7 +426,7 @@ final class Extend {
             return;
         }
 
-        NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning();
+        NavigationTuning tuning = host.tuning();
         SearchBounds bounds = navGraphGuided
                 ? withinWindow(goalGuide.netherWindow() ? PathfindingState.netherWindowBounds(level, playerAt, renderRadius)
                         : PathfindingState.navGraphBounds(level, from, target, playerAt, renderRadius,
