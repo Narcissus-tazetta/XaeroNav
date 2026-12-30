@@ -911,11 +911,13 @@ final class NavGraphGuide {
 
     /**
      * 目的地が決まる前に、プレイヤーの周りのセクションを組んでおく。地図を開いたら目的地を決めることが多いので、決まってから
-     * 組み始めるより最初の線が早く出る。目的地が決まれば打ち切られ、組み終えた分は{@link #refresh}が引き継ぐ。
+     * 組み始めるより最初の線が早く出る。すぐ決める人にも間に合うよう全力で組む（実機: 開いて2秒で決めると最初の線が約90ms縮む。
+     * 地図のフレーム時間は、4スレッドに縛っても歩きながらの並列度と変わらなかった）。目的地が決まれば
+     * 打ち切られ、組み終えた分は{@link #refresh}が引き継ぐ。
      * <b>メインスレッドから呼ぶこと。</b>
      */
     void prepare(Level level, Player player, int renderRadius, MovementOptions options) {
-        prepare(level, player, null, renderRadius, options, rebuildWorkers(XaeroNavConfig.INSTANCE.routingMode()));
+        prepare(level, player, null, renderRadius, options);
     }
 
     /**
@@ -926,12 +928,12 @@ final class NavGraphGuide {
     void prepareFor(Level level, Player player, BlockPos goal, int renderRadius, MovementOptions options) {
         if (!goal.equals(preparedFor)) {
             preparedFor = goal;
-            prepare(level, player, goal, renderRadius, options, WORKERS);
+            prepare(level, player, goal, renderRadius, options);
         }
     }
 
-    private void prepare(Level level, Player player, @Nullable BlockPos goal, int renderRadius, MovementOptions options,
-                         int workers) {
+    private void prepare(Level level, Player player, @Nullable BlockPos goal, int renderRadius,
+                         MovementOptions options) {
         // エンドの辺は目的地の向きに依存するので、先に組んでも使えない
         if (building || level.dimension() == Level.END || failedRecently()) {
             return;
@@ -956,7 +958,7 @@ final class NavGraphGuide {
                         current.floorBelow(at.getY());
                     }
                     long began = MonotonicTime.millis();
-                    int built = current.prepare(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, goal, pool, workers,
+                    int built = current.prepare(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, goal, pool, WORKERS,
                             () -> generation.get() != myGeneration);
                     LOGGER.debug("XaeroNav: nav graph prepared before the guide ({}ms, {})",
                             MonotonicTime.millis() - began, built < 0 ? "stopped" : "sections=" + built);
