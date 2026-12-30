@@ -542,8 +542,8 @@ public final class PathfindingState {
         }
 
         @Override
-        public void noteLimitsHeld() {
-            stuckTracker.noteLimitsHeld();
+        public void noteLimitsHeld(BlockPos end) {
+            stuckTracker.noteLimitsHeld(end);
         }
 
         @Override
@@ -2092,7 +2092,10 @@ public final class PathfindingState {
         }
         DisplayedPath shown = displayed;
         boolean hasCompleteGroundRoute = shown != null && shown.mode() != PathMode.TO_SURFACE
-                && shown.result().complete() && !shown.result().steps().isEmpty();
+                && shown.result().complete() && !shown.result().steps().isEmpty()
+                // 歩き終えた中間目標までの線は、上限で塞がれた先へ行ける証拠にならない
+                && !(stuckTracker.limitsHeld() && BlockDistance.horizontal(start, endOf(shown.result(), start))
+                        <= XaeroNavConfig.INSTANCE.arrivalRadiusBlocks());
         boolean routeUnmapped = coarseRoutes.unmappedFor(currentGoal);
         stuckTracker.noteOutcome(start, planEnd, currentGoal, hasCompleteGroundRoute, result, routeUnmapped, () -> {
             voxelGuide.noteStalled();

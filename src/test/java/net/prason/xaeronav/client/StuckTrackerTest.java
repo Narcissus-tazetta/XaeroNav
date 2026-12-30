@@ -136,7 +136,7 @@ class StuckTrackerTest {
         NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
         tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
         for (int i = 0; i < 5; i++) {
-            tracker.noteLimitsHeld();
+            tracker.noteLimitsHeld(START);
         }
         assertFalse(tracker.stranded());
         for (int i = 0; i < 4; i++) {
@@ -301,7 +301,7 @@ class StuckTrackerTest {
         tracker.noteOutcome(START, edge, GOAL, false, partialTo(edge), false, () -> { });
         assertFalse(tracker.wandersUnderLimits(edge, inland, GOAL, partialTo(inland)), "上限が理由と分かるまでは出す");
 
-        tracker.noteLimitsHeld();
+        tracker.noteLimitsHeld(START);
         assertTrue(tracker.wandersUnderLimits(edge, inland, GOAL, partialTo(inland)));
         BlockPos sideways = new BlockPos(298, 64, 40);
         assertTrue(tracker.wandersUnderLimits(edge, sideways, GOAL, partialTo(sideways)), "縁から横へ逸れるだけの線も出さない");
@@ -313,5 +313,32 @@ class StuckTrackerTest {
         BlockPos closer = new BlockPos(400, 64, 0);
         tracker.noteOutcome(edge, closer, GOAL, false, partialTo(closer), false, () -> { });
         assertFalse(tracker.wandersUnderLimits(closer, edge, GOAL, partialTo(edge)), "前進したら忘れる");
+    }
+
+    @Test
+    void asksAtOnceAtAnEdgeTheExtensionsAlreadyFoundBlocked() {
+        BlockPos edge = new BlockPos(300, 64, 0);
+        PathResult held = incomplete(Termination.NODE_BUDGET).withLimitsHeld();
+
+        StuckTracker tracker = new StuckTracker();
+        tracker.noteOutcome(START, edge, GOAL, false, partialTo(edge), false, () -> { });
+        tracker.noteLimitsHeld(edge);
+        tracker.noteOutcome(START, START, GOAL, false, held, false, () -> { });
+        assertNull(tracker.reason(), "縁に着く前は、歩いて読み込みが進むのを待つ");
+        tracker.noteOutcome(edge, edge, GOAL, false, held, false, () -> { });
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+
+        // 縁までの線が完走した状態で出ていて、その間に継ぎ足しが塞がれた場合。歩き終えた直後の失敗を前進と取り違えない
+        StuckTracker walked = new StuckTracker();
+        walked.noteOutcome(START, START, GOAL, false, partialTo(START), false, () -> { });
+        walked.noteOutcome(START, edge, GOAL, true, partialTo(edge), false, () -> { });
+        walked.noteLimitsHeld(edge);
+        walked.noteOutcome(edge, edge, GOAL, false, held, false, () -> { });
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, walked.reason());
+
+        StuckTracker unprobed = new StuckTracker();
+        unprobed.noteOutcome(START, edge, GOAL, false, partialTo(edge), false, () -> { });
+        unprobed.noteOutcome(edge, edge, GOAL, false, held, false, () -> { });
+        assertNull(unprobed.reason(), "縁からの継ぎ足しで確かめていなければ、1回では決めない");
     }
 }

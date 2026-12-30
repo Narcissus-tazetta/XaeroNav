@@ -52,6 +52,8 @@ final class StuckTracker {
     private volatile boolean limitsHeldSinceProgress;
     /** そのうち、プレイヤーの位置から範囲を舐め尽くして証明できたものがあったか。 */
     private volatile boolean limitsProvenSinceProgress;
+    /** 最後に前進してから、上限が理由で継ぎ足せなかった線の末端。 */
+    private volatile BlockPos limitsHeldExtensionAt;
     private volatile PathfindingState.StuckReason reason;
     private volatile PathfindingState.StuckReason pendingNotice;
 
@@ -62,6 +64,7 @@ final class StuckTracker {
         lastStalledAt = null;
         limitsHeldSinceProgress = false;
         limitsProvenSinceProgress = false;
+        limitsHeldExtensionAt = null;
         reason = null;
         pendingNotice = null;
     }
@@ -99,9 +102,10 @@ final class StuckTracker {
                 || recalcIntervalElapsed;
     }
 
-    /** 詰みに数えない探索（継ぎ足し、再挑戦が控えている回）でも、上限が理由だと突き止めた事実は残す。 */
-    void noteLimitsHeld() {
+    /** 線の末端{@code end}からの継ぎ足しは詰みに数えないが、上限が理由だと突き止めた事実は残す。 */
+    void noteLimitsHeld(BlockPos end) {
         limitsHeldSinceProgress = true;
+        limitsHeldExtensionAt = end;
     }
 
     /** プレイヤーの位置から探した結果に、上限が理由だった事実があれば残す。 */
@@ -146,13 +150,15 @@ final class StuckTracker {
      */
     void noteOutcome(BlockPos start, BlockPos planEnd, BlockPos currentGoal, boolean hasCompleteGroundRoute,
                       PathResult result, boolean routeUnmapped, Runnable onStalled) {
+        double approach = Math.min(BlockDistance.horizontal(start, currentGoal),
+                BlockDistance.horizontal(planEnd, currentGoal));
         if (hasCompleteGroundRoute) {
+            // 近づいた分は覚える。覚えないと、この線を歩き終えた直後の失敗が古い値と比べて前進に見え、上限が理由だった事実まで消える
+            bestApproachBlocks = Math.min(bestApproachBlocks, approach);
             stalledSearches = 0;
             reason = null;
             return;
         }
-        double approach = Math.min(BlockDistance.horizontal(start, currentGoal),
-                BlockDistance.horizontal(planEnd, currentGoal));
         // 高水位がPROGRESS_BLOCKSを切ったら、そこから更にその幅ぶん近づいた探索は
         // 原理的に出せない（距離は0未満にならない）。一度でも目的地のそばまで届いた目的地では
         // 以後どんな探索も前進と認められず、未到達がSEARCH_STREAK回続くだけで「行けません」になる
@@ -167,6 +173,7 @@ final class StuckTracker {
             stalledSearches = 0;
             limitsHeldSinceProgress = false;
             limitsProvenSinceProgress = false;
+            limitsHeldExtensionAt = null;
             reason = null;
             return;
         }
@@ -180,13 +187,28 @@ final class StuckTracker {
         stalledSearches = sameSpot ? stalledSearches + 1 : 1;
         noteLimits(result);
         lastStalledAt = start;
-        if (stalledSearches < (limitsProvenSinceProgress ? LIMITS_SEARCH_STREAK : SEARCH_STREAK) || reason != null) {
+        if (stalledSearches < requiredStreak(start, currentGoal) || reason != null) {
             return;
         }
         reason = classify(result, routeUnmapped, limitsHeldSinceProgress);
         pendingNotice = reason;
         XaeroNav.LOGGER.info("XaeroNav: concluded the goal is unreachable (reason={}, closest={} blocks, goal={})",
                 reason, Math.round(bestApproachBlocks), currentGoal.toShortString());
+    }
+
+    /**
+     * 詰みと決めるまでの連続回数。塞がれた縁に立って失敗し、同じ縁からの継ぎ足しも歩いて来る間に上限が理由で
+     * 失敗しているなら、もう別々の回で確かめてあるので待たない（待つと、線が消えたまま実機のエンドで80秒立ち尽くす）。
+     * 縁に着く前は待つ。歩いて読み込みが進むと、上限の内側の道が見つかることがある。
+     */
+    private int requiredStreak(BlockPos start, BlockPos currentGoal) {
+        BlockPos extension = limitsHeldExtensionAt;
+        if (extension != null
+                && extension.distSqr(start) < RETRY_MOVE_BLOCKS * RETRY_MOVE_BLOCKS
+                && BlockDistance.horizontal(start, currentGoal) <= bestApproachBlocks + PROGRESS_BLOCKS) {
+            return 1;
+        }
+        return limitsProvenSinceProgress ? LIMITS_SEARCH_STREAK : SEARCH_STREAK;
     }
 
     /**

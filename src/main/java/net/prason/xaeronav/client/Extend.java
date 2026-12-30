@@ -118,7 +118,7 @@ final class Extend {
         void noteSearchOutcome(BlockPos start, BlockPos planEnd, PathResult result);
 
         /** 先へ伸ばせない理由が設定の上限だと分かった（{@link StuckTracker#noteLimitsHeld}への委譲）。 */
-        void noteLimitsHeld();
+        void noteLimitsHeld(BlockPos end);
 
         /** いま出来上がっている航法グラフのガイド。組み直しは始めない。 */
         @Nullable WindowField guide();
@@ -515,7 +515,7 @@ final class Extend {
                 // に答えているのはプレイヤーから引き直す側（recalculate）だけ
                 host.noteSearchOutcome(playerAt, PathfindingState.endOf(result, from), result);
             } else if (result.limitsHeld()) {
-                host.noteLimitsHeld();
+                host.noteLimitsHeld(from);
             }
             if (tail.isEmpty()) {
                 // 1歩も進めなかった。手前の経路はそのまま残し、通常の再計算に委ねる
