@@ -114,9 +114,11 @@ final class PendingEscalations {
      * @param retryTargetInBox 探索ゴールが描画距離の内側か。どちらの再挑戦もそれが前提で（広げ先が
      *         描画距離、区間分割は読み込み済みチャンクからしか粗い地図を作れない）、前提が通らないのに
      *         予約すると、次tickで同じ探索をやり直しては同じ予約を立て直す無限ループになる
+     * @param limitsHeld 厳守する上限が道を塞いでいると分かっているか。区間分割も同じ上限で探すので渡れず、ガイド無しで
+     *         来た道を戻る線を返す（実機のエンドで、行き止まりの島の先端と80マス手前を往復した）
      */
     void noteResult(PathResult result, BlockPos start, BlockPos target, SearchAttempt attempt,
-            boolean retryTargetInBox) {
+            boolean retryTargetInBox, boolean limitsHeld) {
         clearPending();
         // 未到達の理由が展開ノード数の上限なら、箱を広げても同じ上限に同じように当たるだけ（実機で確認済み:
         // 通常マージンと拡大後で展開ノード数が一致し、どちらも上限ちょうどで打ち切られていた）。
@@ -137,7 +139,8 @@ final class PendingEscalations {
         boolean needsDeep = unreached && budgetExhausted && !attempt.deepBudget();
         // 航法グラフのガイドで探しているときは区間分割へ逃がさない。区間分割はそのガイドを受け取らないので、
         // ガイド付きの深い予算より悪い案内しか作れない——実機のネザーで9回中8回が未到達、1回10〜13秒だった
-        boolean needsCoarseGuide = unreached && budgetExhausted && attempt.deepBudget() && !attempt.navGraphGuided();
+        boolean needsCoarseGuide = unreached && budgetExhausted && attempt.deepBudget() && !attempt.navGraphGuided()
+                && !limitsHeld;
         wideNeededTarget = needsWide ? target : null;
         widePending = needsWide && !attempt.wide();
         coarseGuideNeededTarget = needsCoarseGuide ? target : null;

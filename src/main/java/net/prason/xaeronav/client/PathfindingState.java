@@ -2520,7 +2520,8 @@ public final class PathfindingState {
         BlockPos target = r.plan().target();
         logSearchReach(r.start(), target, result);
         boolean retryTargetInBox = BlockDistance.horizontal(r.start(), target) <= r.renderRadius();
-        escalations.noteResult(result, r.start(), target, r.attempt(), retryTargetInBox);
+        stuckTracker.noteLimits(result);
+        escalations.noteResult(result, r.start(), target, r.attempt(), retryTargetInBox, stuckTracker.limitsHeld());
         if (escalations.coarseGuidePending() && LOGGER.isDebugEnabled()) {
             // 予約を立てただけの行はdebugに留める。実際に何が起きたかは1秒後の
             // 「粗い経由地チェーンで再挑戦しました」が目標ごと記録している——予算切れが

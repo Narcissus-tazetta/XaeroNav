@@ -89,9 +89,21 @@ final class StuckTracker {
                 || recalcIntervalElapsed;
     }
 
-    /** 継ぎ足しの失敗は詰みに数えないが、上限が理由だと突き止めた事実は、あとで詰んだときの理由に使う。 */
+    /** 詰みに数えない探索（継ぎ足し、再挑戦が控えている回）でも、上限が理由だと突き止めた事実は残す。 */
     void noteLimitsHeld() {
         limitsHeldSinceProgress = true;
+    }
+
+    /** プレイヤーの位置から探した結果に、上限が理由だった事実があれば残す。 */
+    void noteLimits(PathResult result) {
+        if (result.limitsHeld()) {
+            limitsHeldSinceProgress = true;
+        }
+    }
+
+    /** 最後に前進してから、上限が道を塞いでいると分かっているか。 */
+    boolean limitsHeld() {
+        return limitsHeldSinceProgress;
     }
 
     /**
@@ -137,7 +149,7 @@ final class StuckTracker {
         boolean sameSpot = previouslyStalledAt != null
                 && previouslyStalledAt.distSqr(start) < RETRY_MOVE_BLOCKS * RETRY_MOVE_BLOCKS;
         stalledSearches = sameSpot ? stalledSearches + 1 : 1;
-        limitsHeldSinceProgress |= result.limitsHeld();
+        noteLimits(result);
         lastStalledAt = start;
         if (stalledSearches < SEARCH_STREAK || reason != null) {
             return;
