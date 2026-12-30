@@ -38,6 +38,11 @@ final class StuckTracker {
     private volatile int stalledSearches;
     /** 直近で「前進しなかった」と数えた探索の始点。 */
     private volatile BlockPos lastStalledAt;
+    /**
+     * 数えている連続の中に、設定の上限が理由だった探索があったか。同じ地点でも探索ごとに狙う先と予算が違い、
+     * 理由まで突き止められる回は一部なので、最後の1回だけで決めない。
+     */
+    private volatile boolean limitsHeldInStreak;
     private volatile PathfindingState.StuckReason reason;
     private volatile PathfindingState.StuckReason pendingNotice;
 
@@ -46,6 +51,7 @@ final class StuckTracker {
         bestApproachBlocks = Double.MAX_VALUE;
         stalledSearches = 0;
         lastStalledAt = null;
+        limitsHeldInStreak = false;
         reason = null;
         pendingNotice = null;
     }
@@ -125,31 +131,33 @@ final class StuckTracker {
         boolean sameSpot = previouslyStalledAt != null
                 && previouslyStalledAt.distSqr(start) < RETRY_MOVE_BLOCKS * RETRY_MOVE_BLOCKS;
         stalledSearches = sameSpot ? stalledSearches + 1 : 1;
+        limitsHeldInStreak = result.limitsHeld() || sameSpot && limitsHeldInStreak;
         lastStalledAt = start;
         if (stalledSearches < SEARCH_STREAK || reason != null) {
             return;
         }
-        reason = classify(result, routeUnmapped);
+        reason = classify(result, routeUnmapped, limitsHeldInStreak);
         pendingNotice = reason;
         XaeroNav.LOGGER.info("XaeroNav: concluded the goal is unreachable (reason={}, closest={} blocks, goal={})",
                 reason, Math.round(bestApproachBlocks), currentGoal.toShortString());
     }
 
     /**
-     * 詰みの理由を、確度の高い順に見て決める。次に確かなのが{@code EXHAUSTED}（探索範囲の中に
-     * 到達手段が無いことの証明。上限を厳守したならその内側に限った証明）で、残りは資源不足。
+     * 詰みの理由を、確度の高い順に見て決める。粗い地図の未到達、設定の上限、{@code EXHAUSTED}（探索範囲の中に
+     * 到達手段が無いことの証明）の順で、残りは資源不足。
      */
-    private static PathfindingState.StuckReason classify(PathResult result, boolean routeUnmapped) {
+    private static PathfindingState.StuckReason classify(PathResult result, boolean routeUnmapped,
+                                                         boolean limitsHeld) {
         if (routeUnmapped) {
             return PathfindingState.StuckReason.UNMAPPED;
         }
-        if (result.termination() != PathResult.Termination.EXHAUSTED) {
-            return PathfindingState.StuckReason.SEARCH_TOO_HARD;
+        // 「道が無い」「複雑すぎる」と言うと、上限を緩めれば進めることが伝わらない
+        if (limitsHeld) {
+            return PathfindingState.StuckReason.LIMITS_HELD;
         }
-        // 舐め尽くしても上限が捨てた手は試していない。「道が無い」と言うと上限を緩めても無駄に聞こえる
-        return result.limitsHeld()
-                ? PathfindingState.StuckReason.LIMITS_HELD
-                : PathfindingState.StuckReason.NO_WAY_THROUGH;
+        return result.termination() == PathResult.Termination.EXHAUSTED
+                ? PathfindingState.StuckReason.NO_WAY_THROUGH
+                : PathfindingState.StuckReason.SEARCH_TOO_HARD;
     }
 
 }

@@ -97,6 +97,21 @@ class StuckTrackerTest {
     }
 
     @Test
+    void limitsFoundOnceInTheStreakAreTheReason() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET).withLimitsHeld(), false,
+                voxelGuide::noteStalled);
+        for (int i = 0; i < 3; i++) {
+            tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false,
+                    voxelGuide::noteStalled);
+        }
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason(),
+                "理由まで突き止められた回があるのに「複雑すぎる」と言った");
+    }
+
+    @Test
     void movingFarBetweenAttemptsResetsTheStreak() {
         StuckTracker tracker = new StuckTracker();
         NetherVoxelGuide voxelGuide = new NetherVoxelGuide();

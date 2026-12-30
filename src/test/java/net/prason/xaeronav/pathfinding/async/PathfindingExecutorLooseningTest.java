@@ -125,6 +125,43 @@ class PathfindingExecutorLooseningTest {
         assertTrue(result.limitsHeld(), "上限が手を捨てたことが結果に残っていない");
     }
 
+    /** 島が大きく、舐め尽くす前に予算が尽きても、緩めれば渡れるなら上限のせいだと結果に残す。 */
+    @Test
+    void strictLimitsSayWhyEvenWhenTheBudgetRunsOutFirst() throws Exception {
+        FakeCells cells = twoIslands(LARGE_ISLAND_RADIUS).strictLimits(true);
+        BlockPos start = new BlockPos(LARGE_ISLAND_RADIUS, 61, LARGE_ISLAND_RADIUS);
+        BlockPos goal = new BlockPos(LARGE_ISLAND_RADIUS + VOID_GAP + 5, 61, LARGE_ISLAND_RADIUS);
+
+        PathResult result = new PathfindingExecutor().submit(cells, start, goal, LIMITS, true, 0).get();
+
+        assertEquals(PathResult.Termination.NODE_BUDGET, result.termination());
+        assertTrue(longestBridgeRun(result) <= BRIDGE_RUN_CAP, "確かめるために引いた経路を返した");
+        assertTrue(result.limitsHeld(), "上限が理由だと残っていない");
+    }
+
+    /** 上限を緩めても届かないなら、上限が手を捨てていても上限のせいとは言わない。 */
+    @Test
+    void strictLimitsAreNotBlamedForAGoalNothingCanReach() throws Exception {
+        FakeCells cells = twoIslands(LARGE_ISLAND_RADIUS).strictLimits(true);
+        BlockPos start = new BlockPos(LARGE_ISLAND_RADIUS, 61, LARGE_ISLAND_RADIUS);
+        BlockPos goal = new BlockPos(LARGE_ISLAND_RADIUS + VOID_GAP + 5, 61, LARGE_ISLAND_RADIUS);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 2; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx != 0 || dz != 0 || dy < 0 || dy > 1) {
+                        cells.set(goal.getX() + dx, goal.getY() + dy, goal.getZ() + dz, FakeCells.BEDROCK);
+                    }
+                }
+            }
+        }
+
+        PathResult result = new PathfindingExecutor().submit(cells, start, goal, LIMITS, true, 0).get();
+
+        assertFalse(result.complete());
+        assertEquals(PathResult.Termination.NODE_BUDGET, result.termination());
+        assertFalse(result.limitsHeld(), "緩めても届かないのに上限のせいにした");
+    }
+
     /** 上限の内側で届くなら、厳守の設定でも普通に届き、上限のせいとは言わない。 */
     @Test
     void strictLimitsStillReachWhatFitsWithinThem() throws Exception {

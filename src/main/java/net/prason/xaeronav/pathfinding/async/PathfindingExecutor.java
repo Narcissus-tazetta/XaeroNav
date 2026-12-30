@@ -780,17 +780,20 @@ public final class PathfindingExecutor {
                                      BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
                                      boolean goalInsideBounds) {
         if (!goalInsideBounds) {
-            return PathSafetyChecker.annotate(view,
-                    run.search(new AStarPathfinder(view, limits, costToGo), cancelled));
+            AStarPathfinder pathfinder = new AStarPathfinder(view, limits, costToGo);
+            PathResult result = run.search(pathfinder, cancelled);
+            if (result.termination() == PathResult.Termination.EXHAUSTED && view.strictLimits()
+                    && capBlocked(pathfinder)) {
+                result = result.withLimitsHeld();
+            }
+            return PathSafetyChecker.annotate(view, result);
         }
         AStarPathfinder pathfinder = new AStarPathfinder(view, firstPassLimits(limits), costToGo);
         PathResult result = run.search(pathfinder, cancelled);
         if (reachedEdge(result)) {
             return PathSafetyChecker.annotate(view, result);
         }
-        boolean capBlocked = pathfinder.bridgeRunCapBlocked() || pathfinder.submergedRunCapBlocked()
-                || pathfinder.fallDamageCapBlocked() || pathfinder.riskyJumpBlocked()
-                || pathfinder.placedBudgetBlocked() || pathfinder.placementBlockedByEmptyInventory();
+        boolean capBlocked = capBlocked(pathfinder);
         // 上限の緩和より先に貪欲さを上げる。<b>重みを上げる方が圧倒的に安い</b>——実機ジ・エンドの
         // 島渡りで、緩和の段は毎回フル予算(60万ノード・7秒)を焼くのに対し、重み2.5は19.8万で解ける。
         // 緩和を先に置くと、そこで持ち時間を使い切って再挑戦が一度も走らないまま終わる
@@ -804,9 +807,10 @@ public final class PathfindingExecutor {
         }
         if (!result.complete() && result.termination() != PathResult.Termination.CANCELLED && capBlocked
                 && view.strictLimits()) {
-            // 上限は「必要なら緩める希望」ではなく「守る線」だと設定で言われている。緩めれば届くかもしれない
-            // ことだけを結果に残し、届かなかった理由の表示に回す
-            return PathSafetyChecker.annotate(view, result.withLimitsHeld());
+            // 上限は「必要なら緩める希望」ではなく「守る線」だと設定で言われている。上限が理由だったこと
+            // だけを結果に残し、届かなかった理由の表示に回す
+            return PathSafetyChecker.annotate(view, limitsAreTheReason(view, limits, looseningDeadline, cancelled,
+                    costToGo, run, pathfinder, result) ? result.withLimitsHeld() : result);
         }
         if (!result.complete() && result.termination() != PathResult.Termination.CANCELLED && capBlocked) {
             // 上限のせいで捨てた移動がある。詰むよりは長い橋・息継ぎの要る潜水の方がマシ、という
@@ -846,6 +850,37 @@ public final class PathfindingExecutor {
         }
         return refineQuality(view, limits, looseningDeadline, cancelled, costToGo, run,
                 PathSafetyChecker.annotate(view, result), pathfinder.carriedPlacedBlocks());
+    }
+
+    /** 設定の上限が、探索の手を1つでも捨てたか。 */
+    private static boolean capBlocked(AStarPathfinder pathfinder) {
+        return pathfinder.bridgeRunCapBlocked() || pathfinder.submergedRunCapBlocked()
+                || pathfinder.fallDamageCapBlocked() || pathfinder.riskyJumpBlocked()
+                || pathfinder.placedBudgetBlocked() || pathfinder.placementBlockedByEmptyInventory();
+    }
+
+    /**
+     * 上限を厳守して届かなかったのは、上限のせいか。
+     *
+     * <p>範囲を舐め尽くしたなら、残るのは上限が捨てた手だけなのでそう言える。予算切れでは言えない——上限は届く探索でも
+     * どこかの手を捨てているので、捨てたことだけを根拠にすると、単に広すぎた探索まで設定のせいにする。緩めれば届くことを
+     * 実際に探して確かめる（<b>見つけた経路は返さない</b>）。線を1本も出せないときだけ確かめ、途中までの線を遅らせない。
+     */
+    private static boolean limitsAreTheReason(CellSource view, SearchLimits limits, long deadline,
+                                              BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
+                                              AStarPathfinder blocked, PathResult result) {
+        if (result.termination() == PathResult.Termination.EXHAUSTED) {
+            return true;
+        }
+        long remainingMillis = deadline - MonotonicTime.millis();
+        if (!result.steps().isEmpty() || remainingMillis <= 0) {
+            return false;
+        }
+        // 緩める段を順に試すと、途中の段が予算を使い切ったところで終わる。知りたいのは上限が無ければ届くかだけなので、全部外す
+        Tolerances noLimits = new Tolerances(RunCaps.NONE, loosenedFallDamagePoints(view), true, 0,
+                blocked.placementBlockedByEmptyInventory());
+        SearchLimits remaining = new SearchLimits(limits.maxExpandedNodes(), remainingMillis, limits.heuristicWeight());
+        return run.search(new AStarPathfinder(view, remaining, costToGo, noLimits), cancelled).complete();
     }
 
     /**
