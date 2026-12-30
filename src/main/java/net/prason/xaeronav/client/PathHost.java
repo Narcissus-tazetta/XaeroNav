@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.NavigationTuning;
+import net.prason.xaeronav.pathfinding.astar.PathResult;
 import net.prason.xaeronav.pathfinding.world.BridgeRuns;
 
 /**
@@ -19,6 +20,9 @@ interface PathHost {
 
     /** 表示中の経路を差し替える。 */
     void setDisplayed(PathfindingState.DisplayedPath path);
+
+    /** {@link StuckTracker#wandersUnderLimits}。 */
+    boolean wandersUnderLimits(BlockPos start, BlockPos end, PathResult result);
 
     /** 案内が架けた橋の連続長。 */
     BridgeRuns bridgeRuns();

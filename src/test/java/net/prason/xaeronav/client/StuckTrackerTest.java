@@ -12,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.PathResult;
 import net.prason.xaeronav.pathfinding.astar.PathResult.Termination;
+import net.prason.xaeronav.pathfinding.astar.MovementType;
+import net.prason.xaeronav.pathfinding.astar.PathRisk;
+import net.prason.xaeronav.pathfinding.astar.PathStep;
 
 /**
  * {@link StuckTracker}の単体テスト。
@@ -280,5 +283,35 @@ class StuckTrackerTest {
         assertFalse(tracker.retryDue(lastStart, new BlockPos(5, 64, 0), false),
                 "動いておらず間隔もまだなら再挑戦しない");
         assertTrue(tracker.retryDue(lastStart, new BlockPos(5, 64, 0), true), "間隔が経てば動いていなくても再挑戦する");
+    }
+
+    private static PathStep walk(BlockPos pos) {
+        return new PathStep(pos, MovementType.TRAVERSE, 4.0, List.of(), List.of(), PathRisk.NONE, null);
+    }
+
+    private static PathResult partialTo(BlockPos end) {
+        return new PathResult(List.of(walk(end)), Termination.NODE_BUDGET, 0, 0);
+    }
+
+    @Test
+    void partialPathsThatGetNoCloserAreWithheldOnceTheLimitsAreKnownToHold() {
+        StuckTracker tracker = new StuckTracker();
+        BlockPos edge = new BlockPos(300, 64, 0);
+        BlockPos inland = new BlockPos(250, 64, 0);
+        tracker.noteOutcome(START, edge, GOAL, false, partialTo(edge), false, () -> { });
+        assertFalse(tracker.wandersUnderLimits(edge, inland, GOAL, partialTo(inland)), "上限が理由と分かるまでは出す");
+
+        tracker.noteLimitsHeld();
+        assertTrue(tracker.wandersUnderLimits(edge, inland, GOAL, partialTo(inland)));
+        BlockPos sideways = new BlockPos(298, 64, 40);
+        assertTrue(tracker.wandersUnderLimits(edge, sideways, GOAL, partialTo(sideways)), "縁から横へ逸れるだけの線も出さない");
+        assertFalse(tracker.wandersUnderLimits(inland, edge, GOAL, partialTo(edge)), "塞がれた縁まで戻る線は出す");
+        assertFalse(tracker.wandersUnderLimits(START, inland, GOAL, partialTo(inland)), "離れた人を連れ戻す線は出す");
+        assertFalse(tracker.wandersUnderLimits(edge, inland, GOAL,
+                new PathResult(List.of(walk(inland)), Termination.REACHED_EDGE, 0, 0)));
+
+        BlockPos closer = new BlockPos(400, 64, 0);
+        tracker.noteOutcome(edge, closer, GOAL, false, partialTo(closer), false, () -> { });
+        assertFalse(tracker.wandersUnderLimits(closer, edge, GOAL, partialTo(edge)), "前進したら忘れる");
     }
 }

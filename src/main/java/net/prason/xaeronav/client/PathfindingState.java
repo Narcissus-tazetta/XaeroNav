@@ -547,6 +547,12 @@ public final class PathfindingState {
         }
 
         @Override
+        public boolean wandersUnderLimits(BlockPos start, BlockPos end, PathResult result) {
+            BlockPos currentGoal = goal;
+            return currentGoal != null && stuckTracker.wandersUnderLimits(start, end, currentGoal, result);
+        }
+
+        @Override
         public NavigationTuning tuning() {
             return PathfindingState.this.tuning();
         }
@@ -2582,6 +2588,16 @@ public final class PathfindingState {
         }
         // 後ろへ向かうかは切る前の結果全体で決める。切るのは見せて歩かせる経路だけ
         PathResult committed = committedPart(r, result);
+        if (r.plan().mode() != PathMode.TO_SURFACE
+                && stuckTracker.wandersUnderLimits(r.start(), endOf(result, r.start()), r.currentGoal(), result)) {
+            LOGGER.debug("XaeroNav: withheld a partial path that gets no closer within the limits (end={}, {} steps, {})",
+                    endOf(result, r.start()).toShortString(), result.steps().size(), result.termination());
+            if (r.worthKeeping() == null || displayed != r.worthKeeping()) {
+                displayed = new DisplayedPath(new PathResult(List.of(), result.termination(), result.expandedNodes(),
+                        result.distinctNodes(), result.limitsHeld()), r.plan().mode(), r.plan().waypointIndex());
+            }
+            return;
+        }
         if (keepShownPath(r, committed)) {
             return;
         }
@@ -3271,9 +3287,10 @@ public final class PathfindingState {
         if (!LOGGER.isDebugEnabled()) {
             return;
         }
-        LOGGER.debug("XaeroNav: detail search (target {} ({} blocks away), reached {} blocks, {}, expanded {})",
+        LOGGER.debug("XaeroNav: detail search (target {} ({} blocks away), reached {} blocks, {}, expanded {}{})",
                 target.toShortString(), Math.round(BlockDistance.horizontal(start, target)),
-                Math.round(BlockDistance.horizontal(start, end)), result.termination(), result.expandedNodes());
+                Math.round(BlockDistance.horizontal(start, end)), result.termination(), result.expandedNodes(),
+                result.limitsHeld() ? ", held by the limits" : "");
     }
 
     /**

@@ -522,6 +522,12 @@ final class Extend {
                 blockExtend(from, playerAt);
                 return;
             }
+            if (host.wandersUnderLimits(from, PathfindingState.endOf(result, from), result)) {
+                LOGGER.debug("XaeroNav: withheld an extension that gets no closer within the limits (end={}, {} steps, {})",
+                        PathfindingState.endOf(result, from).toShortString(), tail.size(), result.termination());
+                blockExtend(from, playerAt);
+                return;
+            }
             // 窓の縁で終えた尻尾（REACHED_EDGE）は這っているのではなく、窓の中を解き切っている。始点が縁の近くなら短くて当然で、
             // 捨てると縁まで繋がらないので、次の窓を早めに組む合図（heldAtGuideWindow）も出ない
             if (!result.complete() && result.termination() != PathResult.Termination.REACHED_EDGE

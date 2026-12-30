@@ -37,6 +37,8 @@ final class StuckTracker {
     private static final int LIMITS_SEARCH_STREAK = 2;
     private static final double PROGRESS_BLOCKS = 8.0;
     private static final double RETRY_MOVE_BLOCKS = 16.0;
+    /** 最接近に並んだとみなす差。広げると、塞がれた縁から横へ逸れて戻るだけの線が通る。 */
+    private static final double SAME_SPOT_BLOCKS = 1.0;
 
     private volatile double bestApproachBlocks = Double.MAX_VALUE;
     /** {@link #bestApproachBlocks}を縮められないまま終わった探索の連続回数。 */
@@ -108,6 +110,23 @@ final class StuckTracker {
             limitsHeldSinceProgress = true;
             limitsProvenSinceProgress |= result.termination() == PathResult.Termination.EXHAUSTED;
         }
+    }
+
+    /**
+     * 上限が道を塞いでいると分かっている間の、どこにも近づかない途中までの経路か。見せると、島の中を歩き回らせた上に、
+     * 歩いた分だけ別の場所からの探索になって、行けないと伝えるのも遅れる（実機のエンドで3分）。
+     *
+     * <p>これまでの最接近に並ぶか、{@code start}より目的地へ近づくなら見せる。前者は塞がれた縁まで戻る線、後者は
+     * 離れて歩いた人を連れ戻す線になる。
+     */
+    boolean wandersUnderLimits(BlockPos start, BlockPos end, BlockPos currentGoal, PathResult result) {
+        if (!limitsHeldSinceProgress || result.complete() || result.steps().isEmpty()
+                || result.termination() == PathResult.Termination.REACHED_EDGE) {
+            return false;
+        }
+        double left = BlockDistance.horizontal(end, currentGoal);
+        return left > bestApproachBlocks + SAME_SPOT_BLOCKS
+                && left > BlockDistance.horizontal(start, currentGoal) - PROGRESS_BLOCKS;
     }
 
     /** 最後に前進してから、上限が道を塞いでいると分かっているか。 */
