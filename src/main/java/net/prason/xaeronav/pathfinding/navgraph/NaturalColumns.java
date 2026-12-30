@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.jspecify.annotations.Nullable;
 
+import it.unimi.dsi.fastutil.HashCommon;
 import net.prason.xaeronav.pathfinding.world.CellData;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.util.PackedXZ;
@@ -43,6 +44,14 @@ public final class NaturalColumns {
         this.minY = minY;
         this.height = maxY - minY + 1;
         this.words = (height + 63) >> 6;
+    }
+
+    /**
+     * チャンクの鍵。座標を並べただけの{@code long}は、{@link Long#hashCode}が上下32ビットの排他的論理和を取るせいで隣り合うチャンクどうしが
+     * 衝突し、表の中が木になって引くたびに比べ直す（実機のエンドの構築の2割）。値を混ぜておく。
+     */
+    private static long key(int chunkX, int chunkZ) {
+        return HashCommon.mix(PackedXZ.pack(chunkX, chunkZ));
     }
 
     int minY() {
@@ -103,7 +112,7 @@ public final class NaturalColumns {
     private long[] chunkBits(CellSource cells, int x, int z) {
         int chunkX = Math.floorDiv(x, 16);
         int chunkZ = Math.floorDiv(z, 16);
-        long key = PackedXZ.pack(chunkX, chunkZ);
+        long key = key(chunkX, chunkZ);
         long[] bits = chunks.get(key);
         if (bits == null) {
             bits = incomplete.get(key);
@@ -136,7 +145,10 @@ public final class NaturalColumns {
         if (voidBelow == 0) {
             return lavaReach > 0 ? lavaCorridor(cells, x, z, lavaReach, corridor) : corridor;
         }
-        voidSeen = true;
+        if (!voidSeen) {
+            // 全スレッドが列ごとに書くと、同じキャッシュ行を取り合う
+            voidSeen = true;
+        }
         if (voidBelow < 3) {
             return lavaReach > 0 ? lavaCorridor(cells, x, z, lavaReach, corridor) : corridor;
         }
@@ -282,7 +294,7 @@ public final class NaturalColumns {
         if (!cells.isInBounds(x, minY, z)) {
             return NO_SHORE;
         }
-        long key = PackedXZ.pack(Math.floorDiv(x, 16), Math.floorDiv(z, 16));
+        long key = key(Math.floorDiv(x, 16), Math.floorDiv(z, 16));
         AtomicReferenceArray<int[]> memo = shores.computeIfAbsent(key, k -> new AtomicReferenceArray<>(256));
         int column = Math.floorMod(x, 16) + Math.floorMod(z, 16) * 16;
         int[] known = memo.get(column);
@@ -407,7 +419,7 @@ public final class NaturalColumns {
 
     /** チャンクの中身が変わった。次に引かれたときに読み直す。 */
     public void invalidateChunk(int chunkX, int chunkZ) {
-        long key = PackedXZ.pack(chunkX, chunkZ);
+        long key = key(chunkX, chunkZ);
         chunks.remove(key);
         incomplete.remove(key);
         shores.clear();
