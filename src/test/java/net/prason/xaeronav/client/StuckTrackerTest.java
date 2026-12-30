@@ -143,6 +143,32 @@ class StuckTrackerTest {
         assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
     }
 
+    @Test
+    void provenLimitsAreReportedSooner() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        PathResult held = incomplete(Termination.EXHAUSTED).withLimitsHeld();
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        assertNull(tracker.reason(), "1回の失敗では言い切らない");
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
+    /** 予算切れで挙がった理由は確定ではない（実機のエンドで、歩き始めに誤って知らせ、そのあと進めた）。 */
+    @Test
+    void limitsFoundByAnUnfinishedSearchAreNotReportedSooner() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        PathResult held = incomplete(Termination.NODE_BUDGET).withLimitsHeld();
+        for (int i = 0; i < 4; i++) {
+            tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        }
+        assertNull(tracker.reason());
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
     /** 上限で止まった場所を越えたあとの行き止まりまで、上限のせいにしない。 */
     @Test
     void progressForgetsThatTheLimitsWereInTheWay() {

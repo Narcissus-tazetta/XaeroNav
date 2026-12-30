@@ -30,6 +30,11 @@ import net.prason.xaeronav.util.BlockDistance;
 final class StuckTracker {
 
     private static final int SEARCH_STREAK = 4;
+    /**
+     * 範囲を舐め尽くして、上限が道を塞いでいると証明できたときの連続回数。早く伝える（線が消えてから伝えるまで、実機の
+     * エンドで1分以上掛かった）。予算切れの探索が挙げた理由では早めない——次の探索で上限の内側の道が見つかることがある。
+     */
+    private static final int LIMITS_SEARCH_STREAK = 2;
     private static final double PROGRESS_BLOCKS = 8.0;
     private static final double RETRY_MOVE_BLOCKS = 16.0;
 
@@ -43,6 +48,8 @@ final class StuckTracker {
      * 理由を突き止められないので、最後の1回だけで決めない。前進していない間は、歩いて場所を変えても塞いでいるものは同じ。
      */
     private volatile boolean limitsHeldSinceProgress;
+    /** そのうち、プレイヤーの位置から範囲を舐め尽くして証明できたものがあったか。 */
+    private volatile boolean limitsProvenSinceProgress;
     private volatile PathfindingState.StuckReason reason;
     private volatile PathfindingState.StuckReason pendingNotice;
 
@@ -52,6 +59,7 @@ final class StuckTracker {
         stalledSearches = 0;
         lastStalledAt = null;
         limitsHeldSinceProgress = false;
+        limitsProvenSinceProgress = false;
         reason = null;
         pendingNotice = null;
     }
@@ -98,6 +106,7 @@ final class StuckTracker {
     void noteLimits(PathResult result) {
         if (result.limitsHeld()) {
             limitsHeldSinceProgress = true;
+            limitsProvenSinceProgress |= result.termination() == PathResult.Termination.EXHAUSTED;
         }
     }
 
@@ -138,6 +147,7 @@ final class StuckTracker {
         if (progressed) {
             stalledSearches = 0;
             limitsHeldSinceProgress = false;
+            limitsProvenSinceProgress = false;
             reason = null;
             return;
         }
@@ -151,7 +161,7 @@ final class StuckTracker {
         stalledSearches = sameSpot ? stalledSearches + 1 : 1;
         noteLimits(result);
         lastStalledAt = start;
-        if (stalledSearches < SEARCH_STREAK || reason != null) {
+        if (stalledSearches < (limitsProvenSinceProgress ? LIMITS_SEARCH_STREAK : SEARCH_STREAK) || reason != null) {
             return;
         }
         reason = classify(result, routeUnmapped, limitsHeldSinceProgress);
