@@ -325,6 +325,7 @@ public final class PathfindingState {
     // （GoalSpot.resolveGoalStandable）。寄せ終えたらnull
     private volatile @Nullable BlockPos unresolvedGoal;
     private volatile @Nullable DisplayedPath displayed;
+    private volatile @Nullable FirstLook firstLook;
     /** 案内した橋の連続長。経路を引き直しても、架け終わった橋の続きから数えるために残す。 */
     private final BridgeRuns bridgeRuns = new BridgeRuns();
     private int ticksSinceGoalResolveCheck;
@@ -564,7 +565,7 @@ public final class PathfindingState {
                 ? null
                 : new StopProgress(stops.passed() + 1, stops.passed() + stops.remainingStops());
 
-        navigationView = new NavigationView(goal, flying, arrived, computing || awaitingNavGraph, stuckTracker.reason(), displayed,
+        navigationView = new NavigationView(goal, flying, arrived, computing || awaitingNavGraph, stuckTracker.reason(), shownPath(),
                 coarseRoutes.route(), coarseRoutes.refined(), passedWaypoints, rerouteNoticeTicks > 0,
                 mountNoticeTicks > 0 ? mountNotice : null,
                 flying ? flight.route() : FlightRoute.NONE, skyPillar(), hopArrival(),
@@ -2234,7 +2235,8 @@ public final class PathfindingState {
         WindowEdge edge = goalGuide == null ? null : goalGuide.edgeFor(target, currentGoal);
         CompletableFuture<PathResult> future = submitDetailSearch(view, bounds, start, surfaceY, plan, attempt,
                 budget.deepInParallel(), budget.limits(), budget.deepLimits(), tuning.costToGoGuideEnabled(), prepared,
-                edge);
+                edge, displayed == null && goalGuide != null && goalGuide.landing() != null
+                        && target.equals(goalGuide.landing().target()) ? look -> showFirstLook(look, plan, myGeneration) : null);
         Recalc recalc = new Recalc(trigger, forced, level, start, currentGoal, plan, attempt, renderRadius,
                 worthKeeping, keepGuide, goalGuide, prepared, view, tuning);
         generationGate.whenStillCurrent(future, myGeneration, TickLaps.timed("receive/recalculate", (result, error) -> {
@@ -2252,6 +2254,30 @@ public final class PathfindingState {
                 publishNavigationView();
             }
         }));
+    }
+
+    /** 線が1本も無い間だけ、探索の答えを待たずに見せる線。ワーカーから呼ばれる。 */
+    private void showFirstLook(PathResult look, DetailPlan plan, long searchGeneration) {
+        onMainThread.accept(() -> {
+            if (generation.get() == searchGeneration && computing) {
+                firstLook = new FirstLook(new DisplayedPath(look, plan.mode(), plan.waypointIndex()), searchGeneration);
+                publishNavigationView();
+            }
+        });
+    }
+
+    /**
+     * 探索の答えが出るまで見せる線。{@link #displayed}に入れないのは、継ぎ足し・合流・詰みの判定がどれも確定した経路を
+     * 前提にしていて、答えではない線の先を解き始めると本来の探索が捨てられるため。
+     */
+    private record FirstLook(DisplayedPath path, long searchGeneration) {
+    }
+
+    private @Nullable DisplayedPath shownPath() {
+        DisplayedPath shown = displayed;
+        FirstLook look = firstLook;
+        return shown == null && look != null && computing && look.searchGeneration() == generation.get()
+                ? look.path() : shown;
     }
 
     /** 1回の詳細探索が向かう先。 */
@@ -2388,7 +2414,7 @@ public final class PathfindingState {
     private CompletableFuture<PathResult> submitDetailSearch(ChunkView view, SearchBounds bounds, BlockPos start,
             int surfaceY, DetailPlan plan, PendingEscalations.SearchAttempt attempt, boolean deepBudgetInParallel,
             SearchLimits limits, SearchLimits deepLimits, boolean costToGoGuideEnabled, @Nullable CostToGo prepared,
-            @Nullable WindowEdge edge) {
+            @Nullable WindowEdge edge, @Nullable Consumer<PathResult> firstLook) {
         // 直前の再確認が不成立と判定したセルは、この探索でも選ばせない。避けないと、引き直した
         // 経路がまた同じセルを通って即座に無効と判断される（{@link RecentFailures}参照）
         List<BlockPos> avoided = recentFailures.avoided();
@@ -2404,7 +2430,8 @@ public final class PathfindingState {
             // 深い予算は別スレッドで同時に走るので、セルのキャッシュを共有させない
             return executor.submitWithDeepFallback(AvoidedCellSource.wrap(view, avoided),
                     AvoidedCellSource.wrap(view.forParallelSearch(), avoided), start, plan.target(),
-                    qualityLimits(limits), deepLimits, costToGoGuideEnabled, plan.goalRadius(), prepared, edge);
+                    qualityLimits(limits), deepLimits, costToGoGuideEnabled, plan.goalRadius(), prepared, edge,
+                    firstLook);
         }
         return executor.submit(AvoidedCellSource.wrap(view, avoided), start, plan.target(), limits,
                 costToGoGuideEnabled, plan.goalRadius(), Carryover.NONE, prepared, edge);

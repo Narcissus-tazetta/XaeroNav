@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 
@@ -109,6 +111,34 @@ class PathfindingExecutorDeepFallbackTest {
                 .submitWithDeepFallback(cells, cells, start, goal, NORMAL, DEEP, true, 0).get();
 
         assertTrue(result.complete(), "小さい島からは元から渡れていたはず: " + result.termination());
+    }
+
+    /** 橋の上限を超えないと渡れない地形では、渡れないと分かるのを待たずに、渡る線を先に見せる。 */
+    @Test
+    void showsALineBeforeTheAnswerWhenTheLimitsAreInTheWay() throws Exception {
+        FakeCells cells = twoIslands(10);
+        BlockPos start = new BlockPos(10, 61, 10);
+        BlockPos goal = new BlockPos(10 + VOID_GAP + 5, 61, 10);
+        List<PathResult> looks = new ArrayList<>();
+
+        PathResult result = new PathfindingExecutor().submitWithDeepFallback(cells, cells, start, goal, NORMAL, DEEP,
+                true, 0, null, null, looks::add).get();
+
+        assertTrue(result.complete());
+        assertEquals(1, looks.size());
+        assertTrue(looks.get(0).complete(), "先に見せる線が向こう岸に着いていない");
+    }
+
+    /** 上限を厳守する設定では、上限を超える線を一瞬でも見せない。 */
+    @Test
+    void strictLimitsShowNothingBeforeTheAnswer() throws Exception {
+        FakeCells cells = twoIslands(10).strictLimits(true);
+        List<PathResult> looks = new ArrayList<>();
+
+        new PathfindingExecutor().submitWithDeepFallback(cells, cells, new BlockPos(10, 61, 10),
+                new BlockPos(10 + VOID_GAP + 5, 61, 10), NORMAL, DEEP, true, 0, null, null, looks::add).get();
+
+        assertEquals(List.of(), looks);
     }
 
     /** どちらの予算でも届かない地形では、通常予算の打ち切り理由をそのまま返すこと。 */

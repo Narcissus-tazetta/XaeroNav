@@ -9,6 +9,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.apache.logging.log4j.LogManager;
@@ -164,6 +165,9 @@ public final class PathfindingExecutor {
 
     /** {@link #limitsAreTheReason}に、持ち時間が残っていなくても渡す時間。 */
     private static final long LIMITS_PROBE_MILLIS = 250;
+
+    /** {@link #lookAhead}の予算。ガイドどおりに進める地点は数百で着くので、それを超える地点では諦めて本来の探索を待つ。 */
+    private static final int FIRST_LOOK_MAX_EXPANDED_NODES = 4_000;
 
     /** 最初の探索の取り分。残りは緩和と{@link #retryGreedier}のために空けておく。 */
     private static SearchLimits firstPassLimits(SearchLimits limits) {
@@ -354,15 +358,20 @@ public final class PathfindingExecutor {
                                                                   boolean costToGoGuideEnabled, int goalRadius,
                                                                   CostToGo prepared) {
         return submitWithDeepFallback(normalView, deepView, start, goal, normalLimits, deepLimits,
-                costToGoGuideEnabled, goalRadius, prepared, null);
+                costToGoGuideEnabled, goalRadius, prepared, null, null);
     }
 
-    /** 窓の縁の帯で終える版（{@link #submit(CellSource, BlockPos, BlockPos, SearchLimits, boolean, int, Carryover, CostToGo, WindowEdge)}）。 */
+    /**
+     * 窓の縁の帯で終える版（{@link #submit(CellSource, BlockPos, BlockPos, SearchLimits, boolean, int, Carryover, CostToGo, WindowEdge)}）。
+     *
+     * @param firstLook 答えが出る前に見せてよい線の受け取り手。要らなければ{@code null}（{@link #lookAhead}）
+     */
     public CompletableFuture<PathResult> submitWithDeepFallback(CellSource normalView, CellSource deepView,
                                                                   BlockPos start, BlockPos goal,
                                                                   SearchLimits normalLimits, SearchLimits deepLimits,
                                                                   boolean costToGoGuideEnabled, int goalRadius,
-                                                                  CostToGo prepared, @Nullable WindowEdge edge) {
+                                                                  CostToGo prepared, @Nullable WindowEdge edge,
+                                                                  @Nullable Consumer<PathResult> firstLook) {
         return submit(cancelled -> {
             BlockPos resolvedStart = StanceFinder.resolveStart(normalView, start);
             BlockPos resolvedGoal = StanceFinder.resolveGoal(normalView, goal);
@@ -380,6 +389,11 @@ public final class PathfindingExecutor {
                             pathfinder.windowEdge(edge);
                             return pathfinder.search(resolvedStart, resolvedGoal, c, Carryover.NONE, goalRadius);
                         }, false);
+            }
+
+            if (firstLook != null) {
+                lookAhead(normalView, normalLimits, resolvedStart, resolvedGoal, goalRadius, costToGo, cancelled,
+                        firstLook);
             }
 
             // 通常予算が先に届いたら、まだ走っている深い方をここで打ち切る。deepExecutor自体は
@@ -854,6 +868,28 @@ public final class PathfindingExecutor {
         }
         return refineQuality(view, limits, looseningDeadline, cancelled, costToGo, run,
                 PathSafetyChecker.annotate(view, result), pathfinder.carriedPlacedBlocks());
+    }
+
+    /**
+     * 上限を外した探索を短く回し、着いた線を渡す。
+     *
+     * <p>上限の内側では渡れない地点の探索は、渡れないと分かるまで予算を焼いてから上限を緩める。ガイドは上限を知らずに
+     * 組んであるので、上限を外した探索なら数百ノードで同じ線に着く（実機のエンドで、最初の線まで0.5〜0.75秒の差）。
+     * 上限の内側の道があるかはまだ分からないので、<b>答えにはしない</b>。厳守する設定では出さない。
+     */
+    private static void lookAhead(CellSource view, SearchLimits limits, BlockPos start, BlockPos goal, int goalRadius,
+                                  CostToGo costToGo, BooleanSupplier cancelled, Consumer<PathResult> firstLook) {
+        if (view.strictLimits()) {
+            return;
+        }
+        SearchLimits brief = new SearchLimits(Math.min(limits.maxExpandedNodes(), FIRST_LOOK_MAX_EXPANDED_NODES),
+                limits.timeLimitMillis(), limits.heuristicWeight());
+        PathResult result = new AStarPathfinder(view, brief, costToGo,
+                new Tolerances(RunCaps.NONE, loosenedFallDamagePoints(view), !view.avoidRiskyJumps(), 0, true))
+                .search(start, goal, cancelled, Carryover.NONE, goalRadius);
+        if (result.complete()) {
+            firstLook.accept(PathSafetyChecker.annotate(view, result));
+        }
     }
 
     /**
