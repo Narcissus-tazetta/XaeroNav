@@ -160,6 +160,15 @@ final class NavGraphGuide {
      */
     private static final int WARM_UP_WINDOW = 64;
 
+    /**
+     * 温めで、先出しのガイド（{@link NavGraph#refreshAhead}）を作る回数。窓全体のガイドとは確定させる順番の計算が違い、
+     * 窓を組むだけでは温まらない（起動後1回目のガイドが実機で328〜501ms → 205〜219ms。40回にしても縮み方は同じ）。
+     */
+    private static final int WARM_UP_AHEAD_GUIDES = 12;
+
+    /** 先出しのガイドを温めるときに置く、仮の目的地までの距離（ブロック）。窓の外なら何でもよい。 */
+    private static final int WARM_UP_GOAL_BLOCKS = 1_000;
+
     /** 温めの並列度。ワールドに入った直後はチャンクの読み込みと描画で忙しいので、全力では組まない。 */
     private static final int WARM_UP_WORKERS = 2;
 
@@ -508,10 +517,20 @@ final class NavGraphGuide {
         long myGeneration = generation.get();
         CompletableFuture.runAsync(() -> {
                     long began = MonotonicTime.millis();
-                    NavGraph.Refreshed warmed = new NavGraph(goal, graphMinY, graphMaxY).refresh(view::forGraphBuild,
-                            at.getX(), at.getZ(), WARM_UP_WINDOW,
-                            LoadedArea.chunks(at.getX(), at.getZ(), WARM_UP_WINDOW, view::chunkLoaded),
-                            FarField.straightLineTo(goal), pool, WARM_UP_WORKERS, () -> generation.get() != myGeneration);
+                    LoadedArea loaded = LoadedArea.chunks(at.getX(), at.getZ(), WARM_UP_WINDOW, view::chunkLoaded);
+                    BooleanSupplier cancelled = () -> generation.get() != myGeneration;
+                    NavGraph small = new NavGraph(goal, graphMinY, graphMaxY);
+                    NavGraph.Refreshed warmed = small.refresh(view::forGraphBuild, at.getX(), at.getZ(), WARM_UP_WINDOW,
+                            loaded, FarField.straightLineTo(goal), pool, WARM_UP_WORKERS, cancelled);
+                    for (int i = 0; warmed != null && i < WARM_UP_AHEAD_GUIDES; i++) {
+                        BlockPos far = at.offset((i & 1) == 0 ? WARM_UP_GOAL_BLOCKS : -WARM_UP_GOAL_BLOCKS, 0,
+                                (i & 2) == 0 ? WARM_UP_GOAL_BLOCKS : -WARM_UP_GOAL_BLOCKS);
+                        if (small.refreshAhead(view::forGraphBuild, at.getX(), at.getZ(), WARM_UP_WINDOW, loaded,
+                                FarField.straightLineTo(far), WindowRides.NONE, at, pool, WARM_UP_WORKERS,
+                                cancelled) == null) {
+                            warmed = null;
+                        }
+                    }
                     LOGGER.info("XaeroNav: nav graph warm-up ({}ms, {})", MonotonicTime.millis() - began,
                             warmed == null ? "stopped because a goal was set" : "sections=" + warmed.sectionsBuilt());
                 }, coordinator)
