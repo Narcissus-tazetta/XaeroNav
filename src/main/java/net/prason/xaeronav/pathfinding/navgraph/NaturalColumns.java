@@ -430,6 +430,11 @@ public final class NaturalColumns {
         // さらに256語は列ごとの底から続く空っぽの数（voidBelow）、256語はいちばん上のブロックの1つ上（voidAbove）
         long[] bits = new long[256 * words + 4 + 256 + 256 + 256];
         boolean absent = false;
+        int lowSection = minY >> 4;
+        boolean[] air = new boolean[((minY + height - 1) >> 4) - lowSection + 1];
+        for (int s = 0; s < air.length; s++) {
+            air[s] = cells.airSection(chunkX * 16, (lowSection + s) * 16, chunkZ * 16);
+        }
         for (int lx = 0; lx < 16; lx++) {
             for (int lz = 0; lz < 16; lz++) {
                 int x = chunkX * 16 + lx;
@@ -443,6 +448,12 @@ public final class NaturalColumns {
                 int voidAbove = !CellData.passableEmpty(feet) ? 2 : !CellData.passableEmpty(below) ? 1 : 0;
                 int lavaTop = -1;
                 for (int y = minY + 1; y < minY + height - 1; y++) {
+                    if (air[(y + 1 >> 4) - lowSection] && (y + 1 & 15) >= 2) {
+                        // 足元・足・頭が同じ空の区画の中。区画の終わりまで何も変わらない
+                        y |= 15;
+                        y--;
+                        continue;
+                    }
                     long head = cells.cell(x, y + 1, z);
                     empty &= CellData.passableEmpty(head);
                     if (!CellData.passableEmpty(head)) {

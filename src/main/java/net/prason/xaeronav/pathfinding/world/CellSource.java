@@ -27,6 +27,14 @@ public interface CellSource {
 
     boolean isInBounds(int x, int y, int z);
 
+    /**
+     * ({@code x},{@code y},{@code z})を含む16³の区画が、丸ごと範囲の中にあって空気だけか。真なら、区画のどのセルも同じ値を返す。
+     * 窓全体の列を読む側が、空の区画を1セルずつ読まずに済ませるためのもの。分からなければ偽でよい。
+     */
+    default boolean airSection(int x, int y, int z) {
+        return false;
+    }
+
     SearchBounds bounds();
 
     /**

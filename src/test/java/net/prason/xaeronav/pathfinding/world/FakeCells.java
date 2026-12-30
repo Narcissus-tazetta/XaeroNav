@@ -92,6 +92,7 @@ public final class FakeCells implements CellSource {
      */
     private final Long2ObjectOpenHashMap<short[]> columns = new Long2ObjectOpenHashMap<>();
     private SearchBounds bounds;
+    private boolean airSections;
     private boolean canPlaceBlocks;
     /** 設定の既定値に合わせてtrue。跳躍を禁じたいテストだけが明示的に切る。 */
     private boolean jumpGapEnabled = true;
@@ -366,6 +367,29 @@ public final class FakeCells implements CellSource {
             }
         }
         return fill;
+    }
+
+    @Override
+    public boolean airSection(int x, int y, int z) {
+        if (!airSections) {
+            return false;
+        }
+        for (int cx = x & ~15; cx <= (x | 15); cx++) {
+            for (int cy = y & ~15; cy <= (y | 15); cy++) {
+                for (int cz = z & ~15; cz <= (z | 15); cz++) {
+                    if (cell(cx, cy, cz) != air()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /** 空気だけの区画を申告するか（{@link CellSource#airSection}）。既定は申告しない。 */
+    public FakeCells airSections(boolean value) {
+        this.airSections = value;
+        return this;
     }
 
     @Override

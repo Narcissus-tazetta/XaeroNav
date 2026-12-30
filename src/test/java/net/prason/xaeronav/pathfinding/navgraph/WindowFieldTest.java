@@ -478,6 +478,27 @@ class WindowFieldTest {
     }
 
     @Test
+    void skippingEmptySectionsReadsTheSameColumns() {
+        BlockPos goal = new BlockPos(72, 33, 24);
+        WindowField read = built(islands(), goal, 40, 24, 48).field(40, 24, 48, FarField.UNKNOWN, () -> false);
+        WindowField skipped = built(islands().airSections(true), goal, 40, 24, 48).field(40, 24, 48, FarField.UNKNOWN,
+                () -> false);
+        assertNotNull(read);
+        assertNotNull(skipped);
+        int nodes = 0;
+        for (int x = 0; x < 80; x++) {
+            for (int y = 0; y < 128; y++) {
+                for (int z = 0; z < 48; z++) {
+                    double value = read.exact(x, y, z);
+                    assertEquals(value, skipped.exact(x, y, z), 0.0, "(" + x + ", " + y + ", " + z + ")");
+                    nodes += Double.isNaN(value) ? 0 : 1;
+                }
+            }
+        }
+        assertTrue(nodes > 1000, "比べたノードが少なすぎる: " + nodes);
+    }
+
+    @Test
     void valuesOffTheGraphExtendFromTheNearestNodeAcrossSections() {
         BlockPos goal = new BlockPos(72, 33, 24);
         WindowField field = built(islands(), goal, 40, 24, 48).field(40, 24, 48, FarField.UNKNOWN, () -> false);

@@ -720,6 +720,27 @@ public final class ChunkView implements CellSource {
     }
 
     @Override
+    public boolean airSection(int x, int y, int z) {
+        int fromX = x & ~15;
+        int fromY = y & ~15;
+        int fromZ = z & ~15;
+        if (!bounds.contains(fromX, fromY, fromZ) || !bounds.contains(fromX + 15, fromY + 15, fromZ + 15)
+                || fromY < minBuildHeight || fromY + 15 >= maxBuildHeight) {
+            return false;
+        }
+        LevelChunk chunk = chunkAt(x >> 4, z >> 4);
+        if (chunk == null) {
+            return false;
+        }
+        LevelChunkSection section = chunk.getSections()[(y >> 4) - minSection];
+        //? if >=1.18 {
+        return section == null || section.hasOnlyAir();
+        //?} else {
+        /*return section == null || section.isEmpty();
+        *///?}
+    }
+
+    @Override
     public MinecartState minecart() {
         return minecart;
     }
