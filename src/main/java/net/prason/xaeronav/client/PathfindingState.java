@@ -1517,7 +1517,8 @@ public final class PathfindingState {
             }
         }
         if (ticksSinceRecalc >= XaeroNavConfig.INSTANCE.recalcIntervalTicks()
-                && !result.complete() && nearPathEnd(trackedPosition(mc.player), result)
+                && !result.complete() && !extend.awaitingNextGuide(result)
+                && nearPathEnd(trackedPosition(mc.player), result)
                 && retryTruncatedNow(mc.player)) {
             // 打ち切られた末端に近づいた。ここから先は新しく読み込まれたチャンクを使って伸ばせる
             recalculate("approaching truncated end");

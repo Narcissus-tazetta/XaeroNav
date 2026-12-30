@@ -59,8 +59,14 @@ final class Extend {
     private static final double EXTEND_RETRY_MOVE_BLOCKS = 16.0;
 
     /**
-     * 窓の縁で止まった末端までの残りがこれを切ったら、航法グラフを早めに組み直させる。末端の{@code EXTEND_DISTANCE_BLOCKS}
-     * 手前でプレイヤーからの引き直しが始まるので、それより先に新しい窓を出したい。上乗せの32は、軽量モードの1本の組み直し
+     * 窓の縁で次のガイドを待っているときの{@link #EXTEND_RETRY_MOVE_BLOCKS}。試し直しが早めの組み直し（{@link Host#noteEdgeStarved}）の
+     * 引き金も兼ねるので、組み直しの最短の間隔（8ブロック）に合わせる。
+     */
+    private static final double EDGE_RETRY_MOVE_BLOCKS = 8.0;
+
+    /**
+     * 窓の縁で止まった末端までの残りがこれを切ったら、航法グラフを早めに組み直させる。末端に着くと
+     * プレイヤーからの引き直しになるので、それより先に新しい窓を出したい。上乗せの32は、軽量モードの1本の組み直し
      * （窓128で約2.5秒）の間に走る距離の倍ほど。
      */
     private static final double EDGE_REBUILD_LEAD_BLOCKS = PathfindingState.EXTEND_DISTANCE_BLOCKS + 32;
@@ -311,8 +317,8 @@ final class Extend {
         }
         BlockPos from = blockedFrom;
         WindowField guide = blockedGuide;
-        if ((from != null && from.distSqr(player.blockPosition())
-                > EXTEND_RETRY_MOVE_BLOCKS * EXTEND_RETRY_MOVE_BLOCKS)
+        double retryMove = guide != null ? EDGE_RETRY_MOVE_BLOCKS : EXTEND_RETRY_MOVE_BLOCKS;
+        if ((from != null && from.distSqr(player.blockPosition()) > retryMove * retryMove)
                 || (guide != null && host.guide() != guide)) {
             blockedAt = null;
             blockedFrom = null;
@@ -320,6 +326,16 @@ final class Extend {
             return false;
         }
         return true;
+    }
+
+    /**
+     * 末端が今のガイドの窓の縁にあり、次のガイドが出れば継ぎ足せるか。この間にプレイヤーから引き直しても、同じガイドで同じ縁まで
+     * 解くだけで、線は伸びずに手前が描き変わる。
+     */
+    boolean awaitingNextGuide(PathResult result) {
+        WindowField guide = blockedGuide;
+        List<PathStep> steps = result.steps();
+        return guide != null && guide == host.guide() && steps.get(steps.size() - 1).pos().equals(blockedAt);
     }
 
     /** 末端からガイドの窓の縁（正方形）までの残り。窓の中心は組んだ時点で決まっていて、今のプレイヤーの位置ではない。 */
