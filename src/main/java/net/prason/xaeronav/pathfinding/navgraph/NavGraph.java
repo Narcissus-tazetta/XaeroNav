@@ -510,7 +510,7 @@ public final class NavGraph {
         while (true) {
             skipped.clear();
             long[] all = missingSections(centerX, centerZ, radius, loaded);
-            long[] missing = narrowed ? worthwhile(all, far, fars.slackTicks(), anchor, skipped) : all;
+            long[] missing = narrowed ? worthwhile(all, far.unrestricted(), fars.slackTicks(), anchor, skipped) : all;
             BooleanSupplier interrupted = () -> cancelled.getAsBoolean() || narrowed && fars.replaced();
             boolean built = readColumns(views, missing, parallel, interrupted) && parallel.forEach(missing.length,
                     SECTIONS_PER_VIEW, interrupted, (from, to) -> {

@@ -532,6 +532,23 @@ class WindowFieldTest {
     }
 
     @Test
+    void buildingAheadSkipsDetoursWithAForwardOnlyEstimate() {
+        FakeCells cells = world(true);
+        BlockPos player = new BlockPos(10, FLOOR_Y + 1, 50);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        LoadedArea loaded = LoadedArea.square(32, 32, 160);
+        FarField far = FarField.forwardOf(FarField.straightLineTo(goal, 10.0), player.getX(), player.getY(), player.getZ());
+        NavGraph graph = new NavGraph(goal, 48, 96);
+        int everything = graph.missingSections(32, 32, 160, loaded).length;
+        NavGraph.Refreshed ahead = graph.refreshAhead(() -> cells, 32, 32, 160, loaded, far, WindowRides.NONE, player,
+                null, 1, () -> false);
+        assertNotNull(ahead);
+        assertTrue(ahead.sectionsBuilt() < everything, ahead.sectionsBuilt() + " / " + everything);
+        double optimal = optimalCost(cells, player, goal);
+        assertEquals(optimal, ahead.field().estimate(player.getX(), player.getY(), player.getZ()), optimal * 0.01);
+    }
+
+    @Test
     void refusesToGuideWhenTheGoalIsCutOff() {
         FakeCells cells = world(false);
         // 目的地は窓の中だが、岩盤に埋まっていて殻のどこからも入れない
