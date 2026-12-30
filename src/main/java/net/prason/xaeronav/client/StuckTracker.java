@@ -39,10 +39,10 @@ final class StuckTracker {
     /** 直近で「前進しなかった」と数えた探索の始点。 */
     private volatile BlockPos lastStalledAt;
     /**
-     * 数えている連続の中に、設定の上限が理由だった探索があったか。同じ地点でも探索ごとに狙う先と予算が違い、
-     * 理由まで突き止められる回は一部なので、最後の1回だけで決めない。
+     * 最後に前進してから、設定の上限が理由だった探索があったか。探索ごとに狙う先と予算が違い、読み込み範囲の外を狙う回は
+     * 理由を突き止められないので、最後の1回だけで決めない。前進していない間は、歩いて場所を変えても塞いでいるものは同じ。
      */
-    private volatile boolean limitsHeldInStreak;
+    private volatile boolean limitsHeldSinceProgress;
     private volatile PathfindingState.StuckReason reason;
     private volatile PathfindingState.StuckReason pendingNotice;
 
@@ -51,7 +51,7 @@ final class StuckTracker {
         bestApproachBlocks = Double.MAX_VALUE;
         stalledSearches = 0;
         lastStalledAt = null;
-        limitsHeldInStreak = false;
+        limitsHeldSinceProgress = false;
         reason = null;
         pendingNotice = null;
     }
@@ -89,6 +89,11 @@ final class StuckTracker {
                 || recalcIntervalElapsed;
     }
 
+    /** 継ぎ足しの失敗は詰みに数えないが、上限が理由だと突き止めた事実は、あとで詰んだときの理由に使う。 */
+    void noteLimitsHeld() {
+        limitsHeldSinceProgress = true;
+    }
+
     /**
      * この探索の結果を詰みの判定へ反映する。
      *
@@ -120,6 +125,7 @@ final class StuckTracker {
         bestApproachBlocks = Math.min(bestApproachBlocks, approach);
         if (progressed) {
             stalledSearches = 0;
+            limitsHeldSinceProgress = false;
             reason = null;
             return;
         }
@@ -131,12 +137,12 @@ final class StuckTracker {
         boolean sameSpot = previouslyStalledAt != null
                 && previouslyStalledAt.distSqr(start) < RETRY_MOVE_BLOCKS * RETRY_MOVE_BLOCKS;
         stalledSearches = sameSpot ? stalledSearches + 1 : 1;
-        limitsHeldInStreak = result.limitsHeld() || sameSpot && limitsHeldInStreak;
+        limitsHeldSinceProgress |= result.limitsHeld();
         lastStalledAt = start;
         if (stalledSearches < SEARCH_STREAK || reason != null) {
             return;
         }
-        reason = classify(result, routeUnmapped, limitsHeldInStreak);
+        reason = classify(result, routeUnmapped, limitsHeldSinceProgress);
         pendingNotice = reason;
         XaeroNav.LOGGER.info("XaeroNav: concluded the goal is unreachable (reason={}, closest={} blocks, goal={})",
                 reason, Math.round(bestApproachBlocks), currentGoal.toShortString());

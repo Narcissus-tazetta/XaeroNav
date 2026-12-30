@@ -530,6 +530,11 @@ public final class PathfindingState {
         }
 
         @Override
+        public void noteLimitsHeld() {
+            stuckTracker.noteLimitsHeld();
+        }
+
+        @Override
         public void noteEdgeStarved() {
             navGraphGuide.noteEdgeStarved();
         }

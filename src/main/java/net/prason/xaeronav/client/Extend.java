@@ -117,6 +117,9 @@ final class Extend {
         /** この探索の結果を詰みの判定へ反映する（{@code PathfindingState#noteSearchOutcome}への委譲）。 */
         void noteSearchOutcome(BlockPos start, BlockPos planEnd, PathResult result);
 
+        /** 先へ伸ばせない理由が設定の上限だと分かった（{@link StuckTracker#noteLimitsHeld}への委譲）。 */
+        void noteLimitsHeld();
+
         /** いま出来上がっている航法グラフのガイド。組み直しは始めない。 */
         @Nullable WindowField guide();
 
@@ -511,6 +514,8 @@ final class Extend {
                 // まだ未ロードなだけで、表示中の経路はそのまま歩ける。「ここから目的地へ行けるか」
                 // に答えているのはプレイヤーから引き直す側（recalculate）だけ
                 host.noteSearchOutcome(playerAt, PathfindingState.endOf(result, from), result);
+            } else if (result.limitsHeld()) {
+                host.noteLimitsHeld();
             }
             if (tail.isEmpty()) {
                 // 1歩も進めなかった。手前の経路はそのまま残し、通常の再計算に委ねる

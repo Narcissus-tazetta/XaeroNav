@@ -111,6 +111,54 @@ class StuckTrackerTest {
                 "理由まで突き止められた回があるのに「複雑すぎる」と言った");
     }
 
+    /** 行き止まりの島の上を歩き回っても、前へ進めていないなら塞いでいるのは同じ上限。 */
+    @Test
+    void limitsStayTheReasonWhileWalkingAroundWithoutProgress() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET).withLimitsHeld(), false,
+                voxelGuide::noteStalled);
+        for (int i = 0; i < 4; i++) {
+            tracker.noteOutcome(FAR_START, FAR_START, GOAL, false, incomplete(Termination.NODE_BUDGET), false,
+                    voxelGuide::noteStalled);
+        }
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
+    /** 継ぎ足しの失敗は詰みに数えないが、そこで分かった理由は残る。 */
+    @Test
+    void limitsFoundWhileExtendingAreTheReasonButDoNotCountAsAFailure() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        for (int i = 0; i < 5; i++) {
+            tracker.noteLimitsHeld();
+        }
+        assertFalse(tracker.stranded());
+        for (int i = 0; i < 4; i++) {
+            tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false,
+                    voxelGuide::noteStalled);
+        }
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
+    /** 上限で止まった場所を越えたあとの行き止まりまで、上限のせいにしない。 */
+    @Test
+    void progressForgetsThatTheLimitsWereInTheWay() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        BlockPos closer = new BlockPos(500, 64, 0);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET).withLimitsHeld(), false,
+                voxelGuide::noteStalled);
+        for (int i = 0; i < 5; i++) {
+            tracker.noteOutcome(closer, closer, GOAL, false, incomplete(Termination.NODE_BUDGET), false,
+                    voxelGuide::noteStalled);
+        }
+        assertEquals(PathfindingState.StuckReason.SEARCH_TOO_HARD, tracker.reason());
+    }
+
     @Test
     void movingFarBetweenAttemptsResetsTheStreak() {
         StuckTracker tracker = new StuckTracker();
