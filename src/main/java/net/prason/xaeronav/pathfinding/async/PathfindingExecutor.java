@@ -162,6 +162,9 @@ public final class PathfindingExecutor {
      */
     private static final int LEG_NODE_BUDGET_FACTOR = 3;
 
+    /** {@link #limitsAreTheReason}に、持ち時間が残っていなくても渡す時間。 */
+    private static final long LIMITS_PROBE_MILLIS = 250;
+
     /** 最初の探索の取り分。残りは緩和と{@link #retryGreedier}のために空けておく。 */
     private static SearchLimits firstPassLimits(SearchLimits limits) {
         return new SearchLimits(
@@ -900,7 +903,7 @@ public final class PathfindingExecutor {
      *
      * <p>範囲を舐め尽くしたなら、残るのは上限が捨てた手だけなのでそう言える。予算切れでは言えない——上限は届く探索でも
      * どこかの手を捨てているので、捨てたことだけを根拠にすると、単に広すぎた探索まで設定のせいにする。緩めれば届くことを
-     * 実際に探して確かめる（<b>見つけた経路は返さない</b>）。線を1本も出せないときだけ確かめ、途中までの線を遅らせない。
+     * 実際に探して確かめる（<b>見つけた経路は返さない</b>）。
      */
     private static boolean limitsAreTheReason(CellSource view, SearchLimits limits, long deadline,
                                               BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
@@ -908,15 +911,15 @@ public final class PathfindingExecutor {
         if (result.termination() == PathResult.Termination.EXHAUSTED) {
             return true;
         }
-        long remainingMillis = deadline - MonotonicTime.millis();
-        if (!result.steps().isEmpty() || remainingMillis <= 0) {
-            return false;
-        }
+        // 最初の探索と貪欲さを上げた再挑戦が持ち時間を使い切るのは、まさに上限が道を塞いでいる地点でよく起きる。ガイドどおりに
+        // 進めるなら数百ノードで着くので、残りが無くても短い時間だけは確かめる。途中までの線があるときは、それを遅らせないよう短く済ませる
+        long probeMillis = result.steps().isEmpty()
+                ? Math.max(LIMITS_PROBE_MILLIS, deadline - MonotonicTime.millis()) : LIMITS_PROBE_MILLIS;
         // 緩める段を順に試すと、途中の段が予算を使い切ったところで終わる。知りたいのは上限が無ければ届くかだけなので、全部外す
         Tolerances noLimits = new Tolerances(RunCaps.NONE, loosenedFallDamagePoints(view), true, 0,
                 blocked.placementBlockedByEmptyInventory());
-        SearchLimits remaining = new SearchLimits(limits.maxExpandedNodes(), remainingMillis, limits.heuristicWeight());
-        return run.search(new AStarPathfinder(view, remaining, costToGo, noLimits), cancelled).complete();
+        SearchLimits probe = new SearchLimits(limits.maxExpandedNodes(), probeMillis, limits.heuristicWeight());
+        return run.search(new AStarPathfinder(view, probe, costToGo, noLimits), cancelled).complete();
     }
 
     /**
