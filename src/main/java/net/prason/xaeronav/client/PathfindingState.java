@@ -2111,7 +2111,9 @@ public final class PathfindingState {
         }
         boolean moved = lastStart == null
                 || lastStart.distSqr(start) >= RETRY_MOVE_BLOCKS * RETRY_MOVE_BLOCKS;
-        if (moved || ticksSinceRecalc >= NO_ROUTE_RETRY_TICKS) {
+        // 上限を厳守する設定では、線が消えた人は許可を尋ねられるのを待っている。同じ場所からの確かめに長く空けると、
+        // 探索は0.2秒で終わるのに20秒以上立ち尽くす（実機のエンド）
+        if (moved || ticksSinceRecalc >= NO_ROUTE_RETRY_TICKS || strictLimits() && stuckTracker.confirming()) {
             recalculate("no path, retrying");
         }
     }

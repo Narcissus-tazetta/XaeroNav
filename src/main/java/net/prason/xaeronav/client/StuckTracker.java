@@ -88,6 +88,15 @@ final class StuckTracker {
         return stalledSearches > 0;
     }
 
+    /**
+     * 同じ場所から探し直せば「行けない」と決められるか。
+     *
+     * <p>目的地のそばまで届いた後は、どの探索も前進に数えて決めないので（{@link #noteOutcome}）、急いで探し直しても終わらない。
+     */
+    boolean confirming() {
+        return reason == null && bestApproachBlocks >= PROGRESS_BLOCKS;
+    }
+
     /** チャットへまだ知らせていない詰み通知があれば取り出して消費する。無ければ{@code null}。 */
     PathfindingState.StuckReason takePendingNotice() {
         PathfindingState.StuckReason notice = pendingNotice;

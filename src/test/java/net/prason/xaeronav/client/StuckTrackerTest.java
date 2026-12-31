@@ -65,6 +65,29 @@ class StuckTrackerTest {
     }
 
     @Test
+    void confirmsUntilTheVerdict() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        int searches = 0;
+        while (tracker.confirming()) {
+            tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.EXHAUSTED), false, voxelGuide::noteStalled);
+            searches++;
+            assertTrue(searches <= 5, "同じ場所からの失敗を重ねれば必ず決まる");
+        }
+        assertEquals(PathfindingState.StuckReason.NO_WAY_THROUGH, tracker.reason());
+    }
+
+    @Test
+    void doesNotConfirmNextToTheGoalWhereNoVerdictIsEverReached() {
+        StuckTracker tracker = new StuckTracker();
+        BlockPos beside = new BlockPos(999, 64, 0);
+        tracker.noteOutcome(beside, beside, GOAL, false, incomplete(Termination.EXHAUSTED), false,
+                new NetherVoxelGuide()::noteStalled);
+
+        assertFalse(tracker.confirming());
+    }
+
+    @Test
     void routeUnmappedTakesPriorityOverTerminationReason() {
         StuckTracker tracker = new StuckTracker();
         NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
