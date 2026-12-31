@@ -441,6 +441,30 @@ class WindowFieldTest {
     }
 
     @Test
+    void aVoidWiderThanTheLimitConnectsOnlyWithoutTheLimit() {
+        SearchBounds bounds = new SearchBounds(0, 40, 0, 159, 96, 31);
+        BlockPos start = new BlockPos(4, FLOOR_Y + 1, 16);
+        BlockPos goal = new BlockPos(152, FLOOR_Y + 1, 16);
+        for (int cap : new int[]{96, 0}) {
+            FakeCells cells = FakeCells.empty(bounds).canPlaceBlocks(true).maxVoidBridgeRunBlocks(cap);
+            for (int x = 0; x < 160; x++) {
+                if (x >= 16 && x < 136) {
+                    continue;
+                }
+                for (int z = 0; z < 32; z++) {
+                    for (int y = FLOOR_Y - 4; y <= FLOOR_Y; y++) {
+                        cells.set(x, y, z, FakeCells.STONE);
+                    }
+                }
+            }
+            WindowField field = built(cells, goal, 80, 16, 80).field(80, 16, 80, FarField.UNKNOWN, () -> false);
+            assertNotNull(field);
+            assertTrue(field.seeded());
+            assertEquals(cap == 0, field.connects(start.getX(), start.getY(), start.getZ()), "cap=" + cap);
+        }
+    }
+
+    @Test
     void bridgesALavaSeaWiderThanTheShell() {
         // ネザーの溶岩の海を挟んだ島。間の溶岩（20ブロック）は殻の水平幅の2倍より広く、橋の上限（30）より狭い
         FakeCells cells = FakeCells.empty(new SearchBounds(0, 40, 0, 63, 96, 31)).canPlaceBlocks(true)

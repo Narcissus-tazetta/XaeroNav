@@ -38,4 +38,12 @@ public record MovementOptions(boolean diggingEnabled, boolean bridgingEnabled, b
                 fallDamageToleranceEnabled, avoidRiskyJumps, blockBudgetEnabled, blockBudgetReserve, strictLimits,
                 mountLeaveBehindTicks);
     }
+
+    /** 奈落の橋の長さを制限しない版。奈落の上には橋全体の上限も掛かる（{@code RunCaps#effectiveVoidBridgeRun}）ので、両方外す。 */
+    public MovementOptions withoutVoidBridgeCap() {
+        return new MovementOptions(diggingEnabled, bridgingEnabled, jumpGapEnabled, lavaBridgingEnabled,
+                0, maxLavaBridgeRunBlocks, 0, maxSubmergedTicks,
+                fallDamageToleranceEnabled, avoidRiskyJumps, blockBudgetEnabled, blockBudgetReserve, strictLimits,
+                mountLeaveBehindTicks);
+    }
 }

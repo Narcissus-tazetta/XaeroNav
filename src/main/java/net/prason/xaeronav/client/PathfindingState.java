@@ -1068,11 +1068,14 @@ public final class PathfindingState {
 
     /** 今の目的地へ向かう探索に許す手。先の区間（{@link LegPreview}）は許可の外なので設定のまま。 */
     MovementOptions movementOptions() {
-        return XaeroNavConfig.INSTANCE.movementOptions(strictLimits());
+        MovementOptions options = XaeroNavConfig.INSTANCE.movementOptions(strictLimits());
+        return voidCapLifted() ? options.withoutVoidBridgeCap() : options;
     }
 
     private NavigationTuning tuning() {
-        return XaeroNavConfig.INSTANCE.navigationTuning(strictLimits());
+        NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning(strictLimits());
+        return new NavigationTuning(tuning.searchHorizontalMargin(), movementOptions(), tuning.searchLimits(),
+                tuning.costToGoGuideEnabled());
     }
 
     /** 案内を終える。経由地も消す。 */
@@ -1111,6 +1114,8 @@ public final class PathfindingState {
         this.voxelGuide.clear();
         this.prefetch.clear();
         this.navGraphGuide.clear();
+        this.voidCapLiftedFor = null;
+        this.cutOffFrom = null;
         this.awaitingNavGraph = false;
         this.drawnWithoutNavGraph = false;
         this.replanTriedWith = null;
@@ -3046,6 +3051,7 @@ public final class PathfindingState {
                 }
             }
         }
+        liftVoidCapWhenCutOff(level, player, from, currentGoal);
         WindowField field = TickLaps.measure("nav graph start",
                 () -> navGraphGuide.forGoal(level, player, currentGoal, renderRadius,
                         movementOptions(), far, windowRides(level, player, renderRadius)));
@@ -3059,6 +3065,50 @@ public final class PathfindingState {
         }
         return fallback == null ? null : new GoalGuide(fallback, false, null, false, null, false);
     }
+
+    /**
+     * 奈落の橋の上限の内側では目的地の側へ渡れないと分かったら、この目的地へはその上限を外す。グラフも探索も
+     * {@link #movementOptions}から同じ条件を受け取る。
+     *
+     * <p>探索は上限の内側を調べ尽くさないと緩めず、島が大きいとその前に予算を使い切る。緩めても、上限の長さで切れたグラフからは
+     * 先の値が出ない。どちらも、架けかけの橋の上で線が出ないまま止まる原因になる（実機のエンド）。
+     *
+     * <p>切れていても緩めた探索だけで渡れることが多く、その方が少し安い（実機のエンドで約5%）。線の残りが少なくなり、同じ所
+     * {@code from}から探し直す（前の探索が進めなかった）ときに外す。
+     */
+    private void liftVoidCapWhenCutOff(Level level, Player player, BlockPos from, BlockPos currentGoal) {
+        if (level.dimension() != Level.END || strictLimits() || voidCapLifted()) {
+            return;
+        }
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        BlockPos at = player.blockPosition();
+        if (full == null || !full.seeded() || full.connects(at.getX(), at.getY(), at.getZ())
+                || BlockDistance.horizontal(at, from) > EXTEND_DISTANCE_BLOCKS) {
+            cutOffFrom = null;
+            return;
+        }
+        if (!from.equals(cutOffFrom)) {
+            cutOffFrom = from;
+            return;
+        }
+        LOGGER.debug("XaeroNav: no way on within the void bridge limit, ignoring it for this goal (from={}, player={}, goal={})",
+                from.toShortString(), at.toShortString(), currentGoal.toShortString());
+        voidCapLiftedFor = currentGoal;
+    }
+
+    private boolean voidCapLifted() {
+        BlockPos lifted = voidCapLiftedFor;
+        BlockPos currentGoal = goal;
+        // 高さは近づいてから決まり直すので、列が同じなら同じ目的地として扱う
+        return lifted != null && currentGoal != null && lifted.getX() == currentGoal.getX()
+                && lifted.getZ() == currentGoal.getZ() && !strictLimits();
+    }
+
+    /** 奈落の橋の上限を外した目的地（{@link #liftVoidCapWhenCutOff}）。 */
+    private @Nullable BlockPos voidCapLiftedFor;
+
+    /** 奈落の橋の上限の内側では先へ渡れないと分かっている間に、最後に探し始めた所（{@link #liftVoidCapWhenCutOff}）。 */
+    private @Nullable BlockPos cutOffFrom;
 
     /** 目的地が窓の縁の帯より外なら、その帯（{@link #EDGE_BAND_BLOCKS}）。内側なら目的地を狙えば足りるので{@code null}。 */
     private static @Nullable WindowEdge windowEdge(WindowField field, BlockPos goal) {
