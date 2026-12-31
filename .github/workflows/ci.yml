@@ -139,6 +139,17 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
+      # ForgeGradleの取得ツールはmaven.minecraftforge.netを1ファイル5秒で諦めるので、配布元が遅いだけでForgeのジョブが
+      # 軒並み落ちる。上のキャッシュはノードごとには残らず（1つ2GBを超え、枠の10GBに入らない）毎回取り直しになるため、
+      # 取得物だけを別に持つ（1ノード十数MB）
+      - name: Cache the Forge downloads
+        if: matrix.node.loader == 'forge'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/minecraftforge/forgegradle/mavenizer/caches/maven/forge
+          key: forge-downloads-${{ matrix.node.node }}-${{ hashFiles('stonecutter.properties.toml', 'build.forge.gradle.kts') }}
+          restore-keys: forge-downloads-${{ matrix.node.node }}-
+
       # xaeronav.onlyNodesで、このジョブが使うノード（と正典ノード）だけを構成する（settings.gradle.kts参照）。
       # 経路探索テストは全ノードで同じなので正典ノードだけでコンパイル・実行する。
       # 他ノードでbuildを呼ぶと、Test自体はonlyIfで止まってもcompileTestJavaまでは
@@ -206,6 +217,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: true
+
+      # buildジョブが残したForgeの取得物を使う。残すのはbuildだけでよい
+      - name: Restore the Forge downloads
+        if: matrix.node.loader == 'forge'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/minecraftforge/forgegradle/mavenizer/caches/maven/forge
+          key: forge-downloads-${{ matrix.node.node }}-${{ hashFiles('stonecutter.properties.toml', 'build.forge.gradle.kts') }}
+          restore-keys: forge-downloads-${{ matrix.node.node }}-
 
       - name: Build and stage mods
         run: .github/scripts/gradle-with-retry.sh :${{ matrix.node.node }}:stageRuntimeTestMods -Pxaeronav.onlyNodes=${{ matrix.node.node }} --console=plain
@@ -451,7 +471,8 @@ jobs:
     needs: discover
     if: needs.discover.outputs.server_required == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # 普段は数分。依存の取得のやり直し（間隔だけで4分弱）を見込む
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -474,6 +495,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-read-only: true
+
+      # buildジョブが残したForgeの取得物を使う。残すのはbuildだけでよい
+      - name: Restore the Forge downloads
+        if: matrix.node.loader == 'forge'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/minecraftforge/forgegradle/mavenizer/caches/maven/forge
+          key: forge-downloads-${{ matrix.node.node }}-${{ hashFiles('stonecutter.properties.toml', 'build.forge.gradle.kts') }}
+          restore-keys: forge-downloads-${{ matrix.node.node }}-
 
       - name: Build and stage the production mod jar
         run: .github/scripts/gradle-with-retry.sh :${{ matrix.node.node }}:stageServerTestMod -Pxaeronav.onlyNodes=${{ matrix.node.node }} --console=plain
