@@ -141,7 +141,7 @@ jobs:
 
       # ForgeGradleの取得ツールはmaven.minecraftforge.netを1ファイル5秒で諦めるので、配布元が遅いだけでForgeのジョブが
       # 軒並み落ちる。上のキャッシュはノードごとには残らず（1つ2GBを超え、枠の10GBに入らない）毎回取り直しになるため、
-      # 取得物だけを別に持つ（1ノード十数MB）
+      # 取得物だけを別に持つ（1ノード約50MB）
       - name: Cache the Forge downloads
         if: matrix.node.loader == 'forge'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
