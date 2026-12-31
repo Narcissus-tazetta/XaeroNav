@@ -50,7 +50,7 @@ final class StuckTracker {
      * 理由を突き止められないので、最後の1回だけで決めない。前進していない間は、歩いて場所を変えても塞いでいるものは同じ。
      */
     private volatile boolean limitsHeldSinceProgress;
-    /** そのうち、プレイヤーの位置から範囲を舐め尽くして証明できたものがあったか。 */
+    /** そのうち、プレイヤーの位置から目的地そのものを狙い、範囲を舐め尽くして証明できたものがあったか。 */
     private volatile boolean limitsProvenSinceProgress;
     /** 最後に前進してから、目的地そのものへの道が上限で塞がれていると証明できた探索の始点。 */
     private volatile BlockPos goalBlockedFrom;
@@ -124,7 +124,6 @@ final class StuckTracker {
     void noteLimits(PathResult result) {
         if (result.limitsHeld()) {
             limitsHeldSinceProgress = true;
-            limitsProvenSinceProgress |= provesLimits(result);
         }
     }
 
@@ -134,6 +133,7 @@ final class StuckTracker {
      */
     void noteGoalSearch(BlockPos start, PathResult result) {
         if (provesLimits(result)) {
+            limitsProvenSinceProgress = true;
             goalBlockedFrom = start;
         }
     }

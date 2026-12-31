@@ -175,10 +175,25 @@ class StuckTrackerTest {
         NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
         PathResult held = incomplete(Termination.EXHAUSTED).withLimitsHeld();
         tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        tracker.noteGoalSearch(START, held);
         tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
         assertNull(tracker.reason(), "1回の失敗では言い切らない");
         tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
         assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
+    /** 途中の着地点が塞がれていても、歩いた先で選ぶ別の着地点へは行けることがある（実機のエンドで、歩き始めに誤って尋ねた）。 */
+    @Test
+    void limitsProvenOnlyForAStopOnTheWayAreNotReportedSooner() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        PathResult held = incomplete(Termination.EXHAUSTED).withLimitsHeld();
+        tracker.noteLimits(held);
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET).withLimitsHeld(), false,
+                voxelGuide::noteStalled);
+        assertNull(tracker.reason());
     }
 
     /**
