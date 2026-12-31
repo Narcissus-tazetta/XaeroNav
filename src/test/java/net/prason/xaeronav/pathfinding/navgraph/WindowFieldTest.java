@@ -154,6 +154,20 @@ class WindowFieldTest {
     }
 
     @Test
+    void sectionsLeftForLaterHaveNoValueForTheSearch() {
+        FakeCells cells = world(true);
+        BlockPos player = new BlockPos(10, FLOOR_Y + 1, 50);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        LoadedArea loaded = LoadedArea.square(32, 32, 160);
+        NavGraph.Refreshed ahead = new NavGraph(goal, 48, 96).refreshAhead(() -> cells, 32, 32, 160, loaded,
+                FarField.straightLineTo(goal, 10.0), WindowRides.NONE, player, null, 1, () -> false);
+        assertNotNull(ahead);
+        // 目的地の反対側の、窓の中だが後回しにした所。外の推定を渡すと、窓の中の値より安く見える穴になる
+        assertTrue(Double.isNaN(ahead.field().searchEstimate(-100, FLOOR_Y + 1, 32)));
+        assertTrue(Double.isFinite(ahead.field().searchEstimate(-300, FLOOR_Y + 1, 32)), "窓の外は外の推定のまま");
+    }
+
+    @Test
     void aBetterEstimateArrivingWhileBuildingNarrowsWhatIsLeft() {
         FakeCells cells = world(true);
         BlockPos player = new BlockPos(10, FLOOR_Y + 1, 50);

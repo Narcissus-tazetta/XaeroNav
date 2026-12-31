@@ -430,11 +430,16 @@ public final class WindowField implements CostToGo {
             return d >= -1 && d <= 1;
         }
 
+        /**
+         * 絶対座標の点のノード番号。後回しにしたセクション（{@link #skipped}）を{@link #OUTSIDE}にすると、窓の中なのに外の推定を
+         * 渡す。隣のノードの数分の1に見える穴になり、探索がそこへ流れ込む（実機のエンドで、264ノードで着く道に49万ノード）。
+         */
         int resolveAbsolute(int x, int y, int z) {
-            int slot = slotOf.get(NavGraph.key(Math.floorDiv(x, SectionMoves.SIZE), Math.floorDiv(y, SectionMoves.SIZE),
-                    Math.floorDiv(z, SectionMoves.SIZE)));
+            int sectionY = Math.floorDiv(y, SectionMoves.SIZE);
+            long key = NavGraph.key(Math.floorDiv(x, SectionMoves.SIZE), sectionY, Math.floorDiv(z, SectionMoves.SIZE));
+            int slot = slotOf.get(key);
             if (slot < 0) {
-                return Math.floorDiv(y, SectionMoves.SIZE) < lowSectionY ? NOT_A_NODE : OUTSIDE;
+                return sectionY < lowSectionY || skipped.contains(key) ? NOT_A_NODE : OUTSIDE;
             }
             int node = sections[slot].nodeOf(SectionEdges.local(x, y, z));
             return node < 0 ? NOT_A_NODE : offsets[slot] + node;
