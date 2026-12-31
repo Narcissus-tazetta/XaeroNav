@@ -181,6 +181,39 @@ class StuckTrackerTest {
         assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
     }
 
+    /**
+     * 目的地へは行けないと証明した探索が、再挑戦の途中で失敗に数えられていなくても、同じ場所の次の失敗で伝える。離れた場所の
+     * 証明と、経由地が塞がれていただけの証明では早めない。
+     */
+    @Test
+    void aFailedRetryWhereTheGoalWasProvenBlockedIsEnough() {
+        PathResult held = incomplete(Termination.EXHAUSTED).withLimitsHeld();
+        PathResult retried = incomplete(Termination.NODE_BUDGET);
+        BlockPos elsewhere = START.offset(0, 0, 20);
+
+        StuckTracker sameSpot = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        sameSpot.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        sameSpot.noteLimits(held);
+        sameSpot.noteGoalSearch(START, held);
+        assertNull(sameSpot.reason());
+        sameSpot.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, sameSpot.reason());
+
+        StuckTracker movedAway = new StuckTracker();
+        movedAway.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        movedAway.noteLimits(held);
+        movedAway.noteGoalSearch(START, held);
+        movedAway.noteOutcome(elsewhere, elsewhere, GOAL, false, retried, false, voxelGuide::noteStalled);
+        assertNull(movedAway.reason());
+
+        StuckTracker waypointOnly = new StuckTracker();
+        waypointOnly.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        waypointOnly.noteLimits(held);
+        waypointOnly.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        assertNull(waypointOnly.reason());
+    }
+
     /** 予算切れで挙がった理由は確定ではない（実機のエンドで、歩き始めに誤って知らせ、そのあと進めた）。 */
     @Test
     void limitsFoundByAnUnfinishedSearchAreNotReportedSooner() {

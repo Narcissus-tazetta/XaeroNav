@@ -52,6 +52,8 @@ final class StuckTracker {
     private volatile boolean limitsHeldSinceProgress;
     /** そのうち、プレイヤーの位置から範囲を舐め尽くして証明できたものがあったか。 */
     private volatile boolean limitsProvenSinceProgress;
+    /** 最後に前進してから、目的地そのものへの道が上限で塞がれていると証明できた探索の始点。 */
+    private volatile BlockPos goalBlockedFrom;
     /** 最後に前進してから、上限が理由で継ぎ足せなかった線の末端。 */
     private volatile BlockPos limitsHeldExtensionAt;
     private volatile PathfindingState.StuckReason reason;
@@ -64,6 +66,7 @@ final class StuckTracker {
         lastStalledAt = null;
         limitsHeldSinceProgress = false;
         limitsProvenSinceProgress = false;
+        goalBlockedFrom = null;
         limitsHeldExtensionAt = null;
         reason = null;
         pendingNotice = null;
@@ -121,8 +124,22 @@ final class StuckTracker {
     void noteLimits(PathResult result) {
         if (result.limitsHeld()) {
             limitsHeldSinceProgress = true;
-            limitsProvenSinceProgress |= result.termination() == PathResult.Termination.EXHAUSTED;
+            limitsProvenSinceProgress |= provesLimits(result);
         }
+    }
+
+    /**
+     * {@code start}から目的地そのものを狙った探索の結果を覚える。途中の経由地を狙った結果は渡さない——経由地が塞がれていても、
+     * 次に選ぶ経由地からは進めることがある（実機のエンドで、歩き始めに誤って知らせた）。
+     */
+    void noteGoalSearch(BlockPos start, PathResult result) {
+        if (provesLimits(result)) {
+            goalBlockedFrom = start;
+        }
+    }
+
+    private static boolean provesLimits(PathResult result) {
+        return result.limitsHeld() && result.termination() == PathResult.Termination.EXHAUSTED;
     }
 
     /**
@@ -182,6 +199,7 @@ final class StuckTracker {
             stalledSearches = 0;
             limitsHeldSinceProgress = false;
             limitsProvenSinceProgress = false;
+            goalBlockedFrom = null;
             limitsHeldExtensionAt = null;
             reason = null;
             return;
@@ -196,7 +214,7 @@ final class StuckTracker {
         stalledSearches = sameSpot ? stalledSearches + 1 : 1;
         noteLimits(result);
         lastStalledAt = start;
-        if (stalledSearches < requiredStreak(start, currentGoal) || reason != null) {
+        if (stalledSearches < requiredStreak(start, currentGoal, result) || reason != null) {
             return;
         }
         reason = classify(result, routeUnmapped, limitsHeldSinceProgress);
@@ -210,11 +228,17 @@ final class StuckTracker {
      * 失敗しているなら、もう別々の回で確かめてあるので待たない（待つと、線が消えたまま実機のエンドで80秒立ち尽くす）。
      * 縁に着く前は待つ。歩いて読み込みが進むと、上限の内側の道が見つかることがある。
      */
-    private int requiredStreak(BlockPos start, BlockPos currentGoal) {
+    private int requiredStreak(BlockPos start, BlockPos currentGoal, PathResult result) {
         BlockPos extension = limitsHeldExtensionAt;
         if (extension != null
                 && extension.distSqr(start) < RETRY_MOVE_BLOCKS * RETRY_MOVE_BLOCKS
                 && BlockDistance.horizontal(start, currentGoal) <= bestApproachBlocks + PROGRESS_BLOCKS) {
+            return 1;
+        }
+        // 範囲を広げる再挑戦が続く探索は、終わるまで失敗に数えない（PathfindingState#noteDetailOutcome）。同じ場所から目的地へは
+        // 行けないと証明した後の再挑戦も届かなかったのなら、同じ2つをもう一巡しても変わらない
+        if (goalBlockedFrom != null && !provesLimits(result)
+                && goalBlockedFrom.distSqr(start) < RETRY_MOVE_BLOCKS * RETRY_MOVE_BLOCKS) {
             return 1;
         }
         return limitsProvenSinceProgress ? LIMITS_SEARCH_STREAK : SEARCH_STREAK;

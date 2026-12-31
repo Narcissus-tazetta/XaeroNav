@@ -2638,6 +2638,9 @@ public final class PathfindingState {
         logSearchReach(r.start(), target, result);
         boolean retryTargetInBox = BlockDistance.horizontal(r.start(), target) <= r.renderRadius();
         stuckTracker.noteLimits(result);
+        if (r.plan().mode() == PathMode.GOAL) {
+            stuckTracker.noteGoalSearch(r.start(), result);
+        }
         escalations.noteResult(result, r.start(), target, r.attempt(), retryTargetInBox, stuckTracker.limitsHeld());
         if (escalations.coarseGuidePending() && LOGGER.isDebugEnabled()) {
             // 予約を立てただけの行はdebugに留める。実際に何が起きたかは1秒後の
