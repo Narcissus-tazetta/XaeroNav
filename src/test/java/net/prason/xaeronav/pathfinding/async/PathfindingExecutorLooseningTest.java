@@ -112,6 +112,33 @@ class PathfindingExecutorLooseningTest {
         assertTrue(result.complete(), "小さい島からは元から渡れていた: " + result.termination());
     }
 
+    /**
+     * 上限の内側を舐め尽くした後は、途中まで緩めた段が予算切れで終わっても、上限を外した段まで試す（実機のエンドで、上限を
+     * 超える許可を出した後も線が出なかった形）。少し緩めただけでは向こう岸に届かず、奈落の上に広がった手で予算が尽きる。
+     */
+    @Test
+    void reachesTheStageWithoutLimitsEvenWhenAnEarlierStageRunsOutOfBudget() throws Exception {
+        int cap = 8;
+        int budget = 15_000;
+        SearchLimits limits = new SearchLimits(budget, 20_000, AStarPathfinder.DEFAULT_HEURISTIC_WEIGHT);
+        BlockPos start = new BlockPos(20, 61, 20);
+        BlockPos goal = new BlockPos(20 + VOID_GAP + 5, 61, 20);
+        CostToGo guide = (x, y, z) -> 36.0 * Math.max(0, 20 + VOID_GAP - Math.max(x, 20))
+                + 4.6 * (Math.abs(goal.getX() - x) + Math.abs(z - goal.getZ()));
+
+        // 対照。上限のままなら予算の内側で舐め尽くし、2倍に緩めると予算が尽きる地形であることがこのテストの前提
+        assertEquals(PathResult.Termination.EXHAUSTED, new PathfindingExecutor()
+                .submitRaw(twoIslands(20).maxBridgeRunBlocks(cap), start, goal, limits).get().termination());
+        assertEquals(PathResult.Termination.NODE_BUDGET, new PathfindingExecutor()
+                .submitRaw(twoIslands(20).maxBridgeRunBlocks(cap * 2), start, goal, limits).get().termination());
+
+        PathResult result = new PathfindingExecutor().submit(twoIslands(20).maxBridgeRunBlocks(cap), start, goal,
+                limits, true, 0, Carryover.NONE, guide).get();
+
+        assertTrue(result.complete(), "上限を外せば渡れるはず: " + result.termination());
+        assertTrue(longestBridgeRun(result) > cap * 4, "途中の段で渡れている: " + longestBridgeRun(result));
+    }
+
     /** 上限を厳守する設定では、緩めれば渡れる奈落でも渡らず、上限のせいだと結果に残す。 */
     @Test
     void strictLimitsNeverLoosenAndSayWhy() throws Exception {
