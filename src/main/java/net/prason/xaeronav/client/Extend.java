@@ -64,6 +64,12 @@ final class Extend {
      */
     private static final double EDGE_RETRY_MOVE_BLOCKS = 8.0;
 
+    /** {@link #heldBeforeACostlyCrossing}で待つのは、線の残りがこれより長い間だけ（ブロック）。 */
+    private static final double COSTLY_CROSSING_LEAD_BLOCKS = 80.0;
+
+    /** 高くつく渡りとみなす、着地点までのコスト（tick）。橋なら約55ブロック。 */
+    private static final double COSTLY_CROSSING_TICKS = 2_000.0;
+
     /**
      * 窓の縁で止まった末端までの残りがこれを切ったら、航法グラフを早めに組み直させる。末端に着くと
      * プレイヤーからの引き直しになるので、それより先に新しい窓を出したい。上乗せの32は、軽量モードの1本の組み直し
@@ -427,6 +433,10 @@ final class Extend {
         }
 
         NavigationTuning tuning = host.tuning();
+        if (landing && tuning.movementOptions().strictLimits()
+                && heldBeforeACostlyCrossing(from, target, playerAt, goalGuide.landing(), guideWindow)) {
+            return;
+        }
         SearchBounds bounds = navGraphGuided
                 ? withinWindow(goalGuide.netherWindow() ? PathfindingState.netherWindowBounds(level, playerAt, renderRadius)
                         : PathfindingState.navGraphBounds(level, from, target, playerAt, renderRadius,
@@ -637,6 +647,26 @@ final class Extend {
             host.goalGuide(level, player, from, currentGoal, renderRadius);
         }
         blockExtendUntilNextGuide(from, playerAt, window);
+        return true;
+    }
+
+    /**
+     * 線がまだ十分残っているうちに、窓の縁の島へ高くつく橋を架けるのを待つべきか。止めたなら{@code true}。
+     *
+     * <p>縁の島から先はまだ見えておらず、残りは直線の推定でしかない。上限を厳守する設定では、その先の渡りが上限で塞がれて
+     * いることがある（実機のエンドで、2マス先が縁の小島へ3000tickの橋を架け、その先で200マス回り道した）。歩けば窓が進み、
+     * 先まで見たうえで選び直せる。
+     */
+    private boolean heldBeforeACostlyCrossing(BlockPos from, BlockPos target, BlockPos playerAt,
+                                              PathfindingState.Landing landing, WindowField guideWindow) {
+        if (BlockDistance.horizontal(playerAt, from) <= COSTLY_CROSSING_LEAD_BLOCKS
+                || windowLead(guideWindow, target) >= PathfindingState.MIN_DETAIL_REACH_BLOCKS
+                || landing.guide().estimate(from.getX(), from.getY(), from.getZ()) < COSTLY_CROSSING_TICKS) {
+            return false;
+        }
+        LOGGER.debug("XaeroNav: holding a costly crossing to the nav graph window edge (end={}, landing={}, player={})",
+                from.toShortString(), target.toShortString(), playerAt.toShortString());
+        blockExtendUntilNextGuide(from, playerAt, guideWindow);
         return true;
     }
 
