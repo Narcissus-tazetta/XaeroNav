@@ -395,9 +395,10 @@ public final class PathfindingExecutor {
                         }, resolvedGoal);
             }
 
-            if (firstLook != null) {
-                lookAhead(normalView, normalLimits, resolvedStart, resolvedGoal, goalRadius, costToGo, cancelled,
-                        firstLook);
+            PathResult look = firstLook == null ? null
+                    : lookAhead(normalView, normalLimits, resolvedStart, resolvedGoal, goalRadius, costToGo, cancelled);
+            if (look != null) {
+                firstLook.accept(look);
             }
 
             // 通常予算が先に届いたら、まだ走っている深い方をここで打ち切る。deepExecutor自体は
@@ -424,7 +425,9 @@ public final class PathfindingExecutor {
             // ここではもう終わっているか、残りわずかのはず
             try {
                 PathResult deep = deepFuture.get();
-                return deep.complete() || reachedEdge(deep) ? deep : normal;
+                return deep.complete() || reachedEdge(deep) ? deep
+                        : normal.limitsHeld() && look != null && getsCloser(look, normal, resolvedStart, resolvedGoal) ? look
+                        : normal;
             } catch (ExecutionException | InterruptedException e) {
                 if (e instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
@@ -883,21 +886,65 @@ public final class PathfindingExecutor {
      *
      * <p>上限の内側では渡れない地点の探索は、渡れないと分かるまで予算を焼いてから上限を緩める。ガイドは上限を知らずに
      * 組んであるので、上限を外した探索なら数百ノードで同じ線に着く（実機のエンドで、最初の線まで0.5〜0.75秒の差）。
-     * 上限の内側の道があるかはまだ分からないので、<b>答えにはしない</b>。厳守する設定では出さない。
+     * 上限の内側の道があるかはまだ分からないので、<b>答えにはしない</b>。厳守する設定では、その線を上限の内側で行ける所まで
+     * に切る（{@link #withinLimits}）。
      */
-    private static void lookAhead(CellSource view, SearchLimits limits, BlockPos start, BlockPos goal, int goalRadius,
-                                  CostToGo costToGo, BooleanSupplier cancelled, Consumer<PathResult> firstLook) {
-        if (view.strictLimits()) {
-            return;
-        }
+    private static @Nullable PathResult lookAhead(CellSource view, SearchLimits limits, BlockPos start, BlockPos goal, int goalRadius,
+                                  CostToGo costToGo, BooleanSupplier cancelled) {
+        boolean strict = view.strictLimits();
         SearchLimits brief = new SearchLimits(Math.min(limits.maxExpandedNodes(), FIRST_LOOK_MAX_EXPANDED_NODES),
                 limits.timeLimitMillis(), limits.heuristicWeight());
         PathResult result = new AStarPathfinder(view, brief, costToGo,
-                new Tolerances(RunCaps.NONE, loosenedFallDamagePoints(view), !view.avoidRiskyJumps(), 0, true))
+                new Tolerances(RunCaps.NONE, strict ? view.maxFallDamagePoints() : loosenedFallDamagePoints(view),
+                        !view.avoidRiskyJumps(), 0, !strict))
                 .search(start, goal, cancelled, Carryover.NONE, goalRadius);
-        if (result.complete()) {
-            firstLook.accept(PathSafetyChecker.annotate(view, result));
+        if (!result.complete()) {
+            return null;
         }
+        PathResult shown = strict ? withinLimits(view, brief, start, result, costToGo, cancelled) : result;
+        return shown == null ? null : PathSafetyChecker.annotate(view, shown);
+    }
+
+    /**
+     * 上限を外して引いた線{@code unlimited}のうち、上限の内側で行ける所まで。
+     *
+     * <p>切れ目は橋の手前の足場に限る。どこまでが上限の内側かは、その足場へ厳守したまま探索して確かめる（橋の長さの数え方を
+     * ここに写すと、探索の側と食い違う）。手前の足場ほど行きやすいので二分探索で足りる。
+     */
+    private static @Nullable PathResult withinLimits(CellSource view, SearchLimits brief, BlockPos start,
+                                                     PathResult unlimited, CostToGo costToGo,
+                                                     BooleanSupplier cancelled) {
+        List<PathStep> steps = unlimited.steps();
+        List<BlockPos> shores = new ArrayList<>();
+        for (int i = 0; i + 1 < steps.size(); i++) {
+            if (!steps.get(i).bridging() && steps.get(i + 1).bridging()) {
+                shores.add(steps.get(i).pos());
+            }
+        }
+        PathResult best = null;
+        int low = 0;
+        int high = shores.size() - 1;
+        while (low <= high && !cancelled.getAsBoolean()) {
+            int middle = (low + high) >>> 1;
+            PathResult reached = new AStarPathfinder(view, brief, costToGo)
+                    .search(start, shores.get(middle), cancelled, Carryover.NONE, 0);
+            if (reached.complete()) {
+                best = reached;
+                low = middle + 1;
+            } else {
+                high = middle - 1;
+            }
+        }
+        return best == null ? null : new PathResult(best.steps(), PathResult.Termination.NODE_BUDGET,
+                best.expandedNodes(), best.distinctNodes(), true);
+    }
+
+    private static boolean getsCloser(PathResult look, PathResult answer, BlockPos start, BlockPos goal) {
+        return BlockDistance.horizontal(endOf(look, start), goal) < BlockDistance.horizontal(endOf(answer, start), goal);
+    }
+
+    private static BlockPos endOf(PathResult result, BlockPos start) {
+        return result.steps().isEmpty() ? start : result.steps().get(result.steps().size() - 1).pos();
     }
 
     /**

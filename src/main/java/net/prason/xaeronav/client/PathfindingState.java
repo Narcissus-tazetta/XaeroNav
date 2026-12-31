@@ -78,6 +78,8 @@ public final class PathfindingState {
 
     /** 上限越えを許可するコマンド。チャットのボタンも同じものを走らせる。 */
     static final String ALLOW_COMMAND = "/xaeronav allow";
+    /** {@link #showFirstLook}で、途中までの線を見せるのに要る前進（ブロック）。 */
+    private static final double FIRST_LOOK_ADVANCE_BLOCKS = 16.0;
 
     private static final Logger LOGGER = LogManager.getLogger();
 
@@ -2340,7 +2342,7 @@ public final class PathfindingState {
         CompletableFuture<PathResult> future = submitDetailSearch(view, bounds, start, surfaceY, plan, attempt,
                 budget.deepInParallel(), budget.limits(), budget.deepLimits(), tuning.costToGoGuideEnabled(), prepared,
                 edge, displayed == null && goalGuide != null && goalGuide.landing() != null
-                        && target.equals(goalGuide.landing().target()) ? look -> showFirstLook(look, plan, myGeneration) : null);
+                        && target.equals(goalGuide.landing().target()) ? look -> showFirstLook(look, start, currentGoal, plan, myGeneration) : null);
         Recalc recalc = new Recalc(trigger, forced, level, start, currentGoal, plan, attempt, renderRadius,
                 worthKeeping, keepGuide, goalGuide, prepared, view, tuning);
         generationGate.whenStillCurrent(future, myGeneration, TickLaps.timed("receive/recalculate", (result, error) -> {
@@ -2361,9 +2363,13 @@ public final class PathfindingState {
     }
 
     /** 線が1本も無い間だけ、探索の答えを待たずに見せる線。ワーカーから呼ばれる。 */
-    private void showFirstLook(PathResult look, DetailPlan plan, long searchGeneration) {
+    private void showFirstLook(PathResult look, BlockPos start, BlockPos currentGoal, DetailPlan plan, long searchGeneration) {
         onMainThread.accept(() -> {
-            if (generation.get() == searchGeneration && computing) {
+            if (generation.get() == searchGeneration && computing
+                    // 途中までの線は、はっきり近づくものだけ。横へ逸れて終わる線は、答えが別の向きだったときに歩き損になる
+                    && (look.complete() || BlockDistance.horizontal(endOf(look, start), currentGoal)
+                            <= BlockDistance.horizontal(start, currentGoal) - FIRST_LOOK_ADVANCE_BLOCKS)
+                    && !leadsBackward(look, currentGoal)) {
                 firstLook = new FirstLook(new DisplayedPath(look, plan.mode(), plan.waypointIndex()), searchGeneration);
                 publishNavigationView();
             }

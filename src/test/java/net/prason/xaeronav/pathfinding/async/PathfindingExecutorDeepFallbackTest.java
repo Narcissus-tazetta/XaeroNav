@@ -15,6 +15,7 @@ import java.util.concurrent.ExecutionException;
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.AStarPathfinder;
 import net.prason.xaeronav.pathfinding.astar.PathResult;
+import net.prason.xaeronav.pathfinding.astar.PathStep;
 import net.prason.xaeronav.pathfinding.astar.SearchLimits;
 import net.prason.xaeronav.pathfinding.world.FakeCells;
 import net.prason.xaeronav.pathfinding.world.OwnerTrackingCells;
@@ -129,16 +130,39 @@ class PathfindingExecutorDeepFallbackTest {
         assertTrue(looks.get(0).complete(), "先に見せる線が向こう岸に着いていない");
     }
 
-    /** 上限を厳守する設定では、上限を超える線を一瞬でも見せない。 */
+    /** 上限を厳守する設定では、上限を超える線を一瞬でも見せず、上限の内側で行ける最後の岸までを見せる。 */
     @Test
-    void strictLimitsShowNothingBeforeTheAnswer() throws Exception {
+    void strictLimitsShowTheWayToTheLastShoreWithinThem() throws Exception {
+        FakeCells cells = twoIslands(10).strictLimits(true);
+        for (int z = 0; z <= 20; z++) {
+            // 出発の島を短い奈落で2つに割る。ここは上限の内側で渡れる
+            for (int x = 4; x < 7; x++) {
+                cells.set(x, 60, z, FakeCells.AIR);
+            }
+        }
+        List<PathResult> looks = new ArrayList<>();
+
+        PathResult result = new PathfindingExecutor().submitWithDeepFallback(cells, cells, new BlockPos(2, 61, 10),
+                new BlockPos(10 + VOID_GAP + 5, 61, 10), NORMAL, DEEP, true, 0, null, null, looks::add).get();
+
+        assertEquals(1, looks.size());
+        List<PathStep> steps = looks.get(0).steps();
+        assertEquals(10, steps.get(steps.size() - 1).pos().getX());
+        assertFalse(looks.get(0).complete());
+        assertFalse(result.complete());
+        assertTrue(result.limitsHeld());
+    }
+
+    /** 最初の橋がもう上限を超えるなら、先に見せる線は手前の岸で終わる。 */
+    @Test
+    void strictLimitsNeverShowALineOverThem() throws Exception {
         FakeCells cells = twoIslands(10).strictLimits(true);
         List<PathResult> looks = new ArrayList<>();
 
-        new PathfindingExecutor().submitWithDeepFallback(cells, cells, new BlockPos(10, 61, 10),
+        new PathfindingExecutor().submitWithDeepFallback(cells, cells, new BlockPos(2, 61, 10),
                 new BlockPos(10 + VOID_GAP + 5, 61, 10), NORMAL, DEEP, true, 0, null, null, looks::add).get();
 
-        assertEquals(List.of(), looks);
+        assertTrue(looks.stream().flatMap(look -> look.steps().stream()).noneMatch(PathStep::bridging));
     }
 
     /** どちらの予算でも届かない地形では、通常予算の打ち切り理由をそのまま返すこと。 */
