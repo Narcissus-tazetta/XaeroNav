@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ./gradlew を実行し、依存の取得で落ちたときだけ、間隔を広げながら4回までやり直す。
+# ./gradlew を実行し、依存の取得かMinecraftの逆コンパイルで落ちたときだけ、間隔を広げながら4回までやり直す。
 #
 # CIは数十ジョブが同時に依存を取りに行くので、Maven Central・Plugin Portal・各ローダーのmavenが
 # 実在するjar/pomに404や接続リセットを返して落ちることがある（同じキャッシュのまま再実行すると通る）。
@@ -7,6 +7,7 @@
 # GRADLE_CENTRAL_MIRROR=trueなら初回だけMaven Centralをミラーへ向け替え、やり直しは本家から取る。
 set -uo pipefail
 
+mavenizer="${GRADLE_USER_HOME:-$HOME/.gradle}/caches/minecraftforge/forgegradle/mavenizer/caches"
 pauses=(${GRADLE_RETRY_PAUSES:-15 30 60 120})
 
 # Gradle自身の取得の失敗。Gradleは「見つからなかった」結果もキャッシュするので、--refresh-dependencies でやり直す。
@@ -16,9 +17,13 @@ gradle_fetch="Could not (resolve|GET|HEAD|download)|Could not find [^ ]*[.:]|was
 # ツールも同じ）。取れたファイルは残るので、やり直すたびに続きから進む
 tool_fetch="(HttpTimeout|HttpConnectTimeout|Connect|Socket|SocketTimeout|EOF|Zip)Exception|FileNotFoundException: (Returned 404: )?https?://"
 
+# Mavenizerの逆コンパイルは同じ入力でもまれに壊れたソースを出し、Minecraftの再コンパイルが落ちる。壊れたソースは
+# 保存されて使い回されるので、消してから作り直す
+broken_decompile="Javac failed to execute!"
+
 # Mavenizerは途中で切れたファイルも取得済みとして残し、次からはそれを読んで落ち続ける
 remove_broken_forge_downloads() {
-  local dir="${GRADLE_USER_HOME:-$HOME/.gradle}/caches/minecraftforge/forgegradle/mavenizer/caches/maven"
+  local dir="$mavenizer/maven"
   [ -d "$dir" ] || return 0
   find "$dir" -type f \( -name '*.jar' -o -name '*.zip' \) -print0 | while IFS= read -r -d '' file; do
     if ! unzip -tqq "$file" > /dev/null 2>&1; then
@@ -41,7 +46,12 @@ for ((attempt = 0; ; attempt++)); do
     exit 0
   fi
 
-  if grep -qE "$tool_fetch" "$log"; then
+  reason="依存の取得で失敗した"
+  if grep -qF "$broken_decompile" "$log"; then
+    reason="Minecraftの逆コンパイルの結果が壊れていた"
+    extra=()
+    rm -rf "$mavenizer/forge"
+  elif grep -qE "$tool_fetch" "$log"; then
     extra=()
     remove_broken_forge_downloads
   elif grep -qE "$gradle_fetch" "$log"; then
@@ -51,9 +61,9 @@ for ((attempt = 0; ; attempt++)); do
   fi
 
   if [ "$attempt" -ge "${#pauses[@]}" ]; then
-    echo "::error::依存の取得に$((attempt + 1))回失敗した。配布元の不調なら、時間を置いて失敗したジョブだけをやり直せば通る"
+    echo "::error::$reason（$((attempt + 1))回目）。配布元の不調なら、時間を置いて失敗したジョブだけをやり直せば通る"
     exit "$status"
   fi
-  echo "::warning::依存の取得で失敗した。${pauses[$attempt]}秒後にやり直す（$((attempt + 1))/${#pauses[@]}）"
+  echo "::warning::$reason。${pauses[$attempt]}秒後にやり直す（$((attempt + 1))/${#pauses[@]}）"
   sleep "${pauses[$attempt]}"
 done
