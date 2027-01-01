@@ -109,10 +109,9 @@ final class BuildMoves {
         // カーディナル移動はL1距離を必ず±1変えるので、ここで落ちるのは遠ざかる向きだけになる。
         //
         // 横や後ろへ渡らないと上限の内側で行けない地形では、backwardVoidBridgesを立てて探し直す
-        if (voidBelow) {
+        if (voidBelow && !owner.view.backwardVoidBridges()) {
             owner.goalDirected = true;
-            if (!owner.view.backwardVoidBridges()
-                    && Math.abs(x - owner.goalX) + Math.abs(z - owner.goalZ)
+            if (Math.abs(x - owner.goalX) + Math.abs(z - owner.goalZ)
                     >= Math.abs(from.x - owner.goalX) + Math.abs(from.z - owner.goalZ)) {
                 return;
             }

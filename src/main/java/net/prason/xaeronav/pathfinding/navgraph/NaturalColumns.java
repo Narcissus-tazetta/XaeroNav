@@ -135,8 +135,15 @@ public final class NaturalColumns {
         chunkBits(cells, chunkX * 16, chunkZ * 16);
     }
 
-    /** 底が抜けた列に当たったか。そこだけは辺が目的地の向きに依存する（奈落の上の橋は目的地へ近づく向きにしか張られない）。 */
+    /** 底が抜けた列に当たったか。 */
     private volatile boolean voidSeen;
+
+    /** 目的地へ近づく向きの橋だけを見込んだ奈落の列があるか。そこだけは辺が目的地の向きに依存する。 */
+    private volatile boolean towardGoal;
+
+    boolean towardGoal() {
+        return towardGoal;
+    }
 
     boolean voidSeen() {
         return voidSeen;
@@ -155,7 +162,11 @@ public final class NaturalColumns {
      * 上下{@link SectionShell#VERTICAL}まで埋める。
      */
     long[] bridgeCorridor(CellSource cells, int x, int z, int goalX, int goalZ, int reach, int lavaReach) {
-        return bridgeCorridor(shores, cells, x, z, goalX, goalZ, reach, lavaReach);
+        long[] corridor = bridgeCorridor(shores, cells, x, z, goalX, goalZ, reach, lavaReach);
+        if (voidSeen && !towardGoal) {
+            towardGoal = true;
+        }
+        return corridor;
     }
 
     /** 目的地から遠ざかる橋も架けるとき（{@link CellSource#backwardVoidBridges}）の版。4つの向きへ渡る橋を合わせる。 */

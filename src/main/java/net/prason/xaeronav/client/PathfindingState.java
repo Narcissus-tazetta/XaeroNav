@@ -980,6 +980,10 @@ public final class PathfindingState {
      * 組み直すのはガイドだけで済む。
      */
     private void retargetGoal(BlockPos resolved) {
+        if (bridgesBackwards()) {
+            // 近くの列へ寄せただけで見込みを戻すと、行き止まりだと分かっている先へもう一度線を伸ばす（実機のエンド）
+            backwardBridgesFor = resolved;
+        }
         goal = resolved;
         GoalWaypoint.sync(markerPoints(resolved));
         coarseRoutes.retarget(resolved);

@@ -524,10 +524,21 @@ class WindowFieldTest {
         assertTrue(run[1] <= 96, "上限96の所に" + run[1] + "ブロック続く橋");
         double optimal = optimalCost(cells, start, goal);
         assertEquals(optimal, field.exact(start.getX(), start.getY(), start.getZ()), optimal * 0.01);
+
+        // どの向きの橋も見込んだグラフは、反対側の目的地へもそのまま引き継げる
+        NavGraph graph = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY());
+        anchored(graph, cells, start);
+        assertFalse(graph.dependsOnGoal());
+        graph.retarget(start);
+        assertEquals(anchored(cells, goal, start).exact(goal.getX(), goal.getY(), goal.getZ()),
+                anchored(graph, cells, goal).exact(goal.getX(), goal.getY(), goal.getZ()));
     }
 
     private static WindowField anchored(FakeCells cells, BlockPos start, BlockPos goal) {
-        NavGraph graph = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY());
+        return anchored(new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY()), cells, start);
+    }
+
+    private static WindowField anchored(NavGraph graph, FakeCells cells, BlockPos start) {
         NavGraph.Refreshed refreshed = graph.refresh(() -> cells, 80, 16, 80, LoadedArea.square(80, 16, 1 << 20),
                 FarField.UNKNOWN, WindowRides.NONE, start, null, 1, () -> false);
         assertNotNull(refreshed);

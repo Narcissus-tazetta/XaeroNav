@@ -106,9 +106,9 @@ public final class NavGraph {
         return lowSectionY;
     }
 
-    /** 殻が目的地の列に依存するか（奈落に当たった）。当たっていなければ、別の目的地へ引き継げる（{@link #retarget}）。 */
+    /** 殻が目的地の列に依存するか（奈落に、目的地へ近づく橋だけを見込んだ）。依存しなければ、別の目的地へ引き継げる（{@link #retarget}）。 */
     public boolean dependsOnGoal() {
-        return naturals.voidSeen();
+        return naturals.towardGoal();
     }
 
     /**
