@@ -492,6 +492,49 @@ class WindowFieldTest {
     }
 
     @Test
+    void strictLimitsReachOverBridgesAwayFromTheGoal() {
+        // 岸から岸まで120ブロックで、まっすぐな橋は上限96を超える。横の小島の岸から届くセルを継ぐと繋がって見えるが、
+        // その小島へは目的地から遠ざかる橋でしか渡れない
+        FakeCells cells = FakeCells.empty(new SearchBounds(0, 48, 0, 159, 80, 31)).canPlaceBlocks(true)
+                .maxVoidBridgeRunBlocks(96).strictLimits(true);
+        for (int x = 0; x < 160; x++) {
+            for (int z = 0; z < 32; z++) {
+                boolean shore = (x < 16 || x >= 136) && z >= 14;
+                boolean islet = x >= 60 && x < 64 && z >= 2 && z < 5;
+                for (int y = FLOOR_Y - 4; (shore || islet) && y <= FLOOR_Y; y++) {
+                    cells.set(x, y, z, FakeCells.STONE);
+                }
+            }
+        }
+        BlockPos start = new BlockPos(12, FLOOR_Y + 1, 16);
+        BlockPos goal = new BlockPos(145, FLOOR_Y + 1, 20);
+        assertTrue(anchored(cells, start, goal).overBridgeCap(), "上限を超える橋に気付いていない");
+
+        cells.backwardVoidBridges(true);
+        WindowField field = anchored(cells, start, goal);
+        assertFalse(field.overBridgeCap());
+        int[] run = {0, 0};
+        long air = cells.cell(30, FLOOR_Y, 16);
+        WindowField.Descent descent = field.descend(start.getX(), start.getY(), start.getZ(), (x, y, z) -> {
+            run[0] = cells.cell(x, y - 1, z) == air ? run[0] + 1 : 0;
+            run[1] = Math.max(run[1], run[0]);
+        });
+        assertNotNull(descent);
+        assertTrue(descent.reachedGoal());
+        assertTrue(run[1] <= 96, "上限96の所に" + run[1] + "ブロック続く橋");
+        double optimal = optimalCost(cells, start, goal);
+        assertEquals(optimal, field.exact(start.getX(), start.getY(), start.getZ()), optimal * 0.01);
+    }
+
+    private static WindowField anchored(FakeCells cells, BlockPos start, BlockPos goal) {
+        NavGraph graph = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY());
+        NavGraph.Refreshed refreshed = graph.refresh(() -> cells, 80, 16, 80, LoadedArea.square(80, 16, 1 << 20),
+                FarField.UNKNOWN, WindowRides.NONE, start, null, 1, () -> false);
+        assertNotNull(refreshed);
+        return refreshed.field();
+    }
+
+    @Test
     void bridgesALavaSeaWiderThanTheShell() {
         // ネザーの溶岩の海を挟んだ島。間の溶岩（20ブロック）は殻の水平幅の2倍より広く、橋の上限（30）より狭い
         FakeCells cells = FakeCells.empty(new SearchBounds(0, 40, 0, 63, 96, 31)).canPlaceBlocks(true)

@@ -701,6 +701,11 @@ public final class ChunkView implements CellSource {
     }
 
     @Override
+    public boolean backwardVoidBridges() {
+        return options.backwardVoidBridges();
+    }
+
+    @Override
     public boolean strictLimits() {
         return options.strictLimits();
     }

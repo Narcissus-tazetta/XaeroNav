@@ -540,7 +540,8 @@ public final class NavGraph {
         }
         long buildMillis = MonotonicTime.millis() - began;
         WindowField field = fieldWithin(centerX, centerZ, radius, far, rides, anchor,
-                narrowed ? AHEAD_MARGIN_TICKS : WindowField.SETTLE_MARGIN_TICKS, narrowed, skipped, parallel, cancelled);
+                narrowed ? AHEAD_MARGIN_TICKS : WindowField.SETTLE_MARGIN_TICKS, narrowed, skipped,
+                BridgeCap.of(naturals, views.get()), parallel, cancelled);
         return field == null ? null : new Refreshed(field, sectionsBuilt.get(), buildMillis);
     }
 
@@ -563,23 +564,24 @@ public final class NavGraph {
     /** 試験用: {@code anchor}の値＋{@code margin}で確定を打ち切る版。 */
     @Nullable WindowField field(int centerX, int centerZ, int radius, FarField far, BlockPos anchor, double margin,
                                 BooleanSupplier cancelled) {
-        return fieldWithin(centerX, centerZ, radius, far, WindowRides.NONE, anchor, margin, false, LongSets.EMPTY_SET, Parallel.INLINE,
-                cancelled);
+        return fieldWithin(centerX, centerZ, radius, far, WindowRides.NONE, anchor, margin, false, LongSets.EMPTY_SET, null,
+                Parallel.INLINE, cancelled);
     }
 
     private @Nullable WindowField field(int centerX, int centerZ, int radius, FarField far, WindowRides rides,
                                         @Nullable BlockPos anchor, LongSet skipped, Parallel parallel,
                                         BooleanSupplier cancelled) {
         return fieldWithin(centerX, centerZ, radius, far, rides, anchor, WindowField.SETTLE_MARGIN_TICKS, false, skipped,
-                parallel, cancelled);
+                null, parallel, cancelled);
     }
 
     private synchronized @Nullable WindowField fieldWithin(int centerX, int centerZ, int radius, FarField far,
                                                            WindowRides rides, @Nullable BlockPos anchor, double margin,
-                                                           boolean towardAnchor, LongSet skipped, Parallel parallel,
+                                                           boolean towardAnchor, LongSet skipped,
+                                                           @Nullable BridgeCap bridgeCap, Parallel parallel,
                                                            BooleanSupplier cancelled) {
         return WindowField.build(this, fieldBuffers, centerX, centerZ, radius, far, rides, anchor, margin, towardAnchor, skipped,
-                parallel, cancelled);
+                bridgeCap, parallel, cancelled);
     }
 
     /** {@link #field}の組み立て用の配列。{@code field}は同期しているので1組でよい。 */

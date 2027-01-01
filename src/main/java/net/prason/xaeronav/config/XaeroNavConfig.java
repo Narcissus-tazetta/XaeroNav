@@ -555,7 +555,7 @@ public final class XaeroNavConfig {
         return new MovementOptions(diggingEnabled(), bridgingEnabled(), jumpGapEnabled(), lavaBridgingEnabled(),
                 maxBridgeRunBlocks(), maxLavaBridgeRunBlocks(), maxVoidBridgeRunBlocks(), maxSubmergedTicks(),
                 fallDamageToleranceEnabled(), avoidRiskyJumps(), blockBudgetEnabled(), blockBudgetReserve(),
-                strictLimits, mountLeaveBehindTicks.get());
+                strictLimits, false, mountLeaveBehindTicks.get());
     }
 
     public boolean blockBudgetEnabled() {

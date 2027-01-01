@@ -1,6 +1,7 @@
 package net.prason.xaeronav.pathfinding.navgraph;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
@@ -38,6 +39,9 @@ public final class NaturalColumns {
      * 読み込み中の列を含むことがあるので、{@link #forgetIncomplete}でも捨てる。
      */
     private final ConcurrentHashMap<Long, AtomicReferenceArray<int[]>> shores = new ConcurrentHashMap<>();
+    /** {@link #bridgeCorridorAnyWay}が向きごとに持つ{@link #shores}。 */
+    private final List<ConcurrentHashMap<Long, AtomicReferenceArray<int[]>>> shoresByWay =
+            List.of(new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
 
     /** @param minY ビット0に当たる高さ。{@code maxY}まで含む */
     public NaturalColumns(int minY, int maxY) {
@@ -109,6 +113,12 @@ public final class NaturalColumns {
         return (int) bits[256 * words + 4 + 512 + column];
     }
 
+    /** ({@code x},{@code y},{@code z})の足元が、底から続く空っぽの中か、いちばん上のブロックより上か。 */
+    boolean emptyFloor(CellSource cells, int x, int y, int z) {
+        int floor = y - 1 - minY;
+        return floor < voidBelow(cells, x, z) || floor >= voidAbove(cells, x, z);
+    }
+
     private long[] chunkBits(CellSource cells, int x, int z) {
         int chunkX = Math.floorDiv(x, 16);
         int chunkZ = Math.floorDiv(z, 16);
@@ -145,6 +155,28 @@ public final class NaturalColumns {
      * 上下{@link SectionShell#VERTICAL}まで埋める。
      */
     long[] bridgeCorridor(CellSource cells, int x, int z, int goalX, int goalZ, int reach, int lavaReach) {
+        return bridgeCorridor(shores, cells, x, z, goalX, goalZ, reach, lavaReach);
+    }
+
+    /** 目的地から遠ざかる橋も架けるとき（{@link CellSource#backwardVoidBridges}）の版。4つの向きへ渡る橋を合わせる。 */
+    long[] bridgeCorridorAnyWay(CellSource cells, int x, int z, int reach, int lavaReach) {
+        long[] corridor = new long[words];
+        for (int way = 0; way < 4; way++) {
+            int goalX = (way & 1) == 0 ? -FAR_AWAY : FAR_AWAY;
+            int goalZ = (way & 2) == 0 ? -FAR_AWAY : FAR_AWAY;
+            long[] one = bridgeCorridor(shoresByWay.get(way), cells, x, z, goalX, goalZ, reach, lavaReach);
+            for (int w = 0; w < words; w++) {
+                corridor[w] |= one[w];
+            }
+        }
+        return corridor;
+    }
+
+    /** ワールドの端より遠い座標。どの列から見ても向きが変わらない。 */
+    private static final int FAR_AWAY = 1 << 26;
+
+    private long[] bridgeCorridor(ConcurrentHashMap<Long, AtomicReferenceArray<int[]>> shores, CellSource cells, int x,
+                                  int z, int goalX, int goalZ, int reach, int lavaReach) {
         long[] corridor = new long[words];
         int voidBelow = voidBelow(cells, x, z);
         if (voidBelow == 0) {
@@ -158,7 +190,7 @@ public final class NaturalColumns {
             return lavaReach > 0 ? lavaCorridor(cells, x, z, lavaReach, corridor) : corridor;
         }
         long[] pass = passable(cells, x, z);
-        int[] behind = behind(cells, x, z, goalX, goalZ, reach, pass);
+        int[] behind = behind(shores, cells, x, z, goalX, goalZ, reach, pass);
         if (behind.length == 0) {
             return corridor;
         }
@@ -243,7 +275,8 @@ public final class NaturalColumns {
      * 列({@code x},{@code z})へ、目的地から遠い側（各軸で後ろ）の隣の列から橋で来られる高さと、その高さの岸からの橋の長さ。
      * この列で通れない高さ（{@code pass}の外）と、橋の長さが{@code reach}を超える高さは落とす。
      */
-    private int[] behind(CellSource cells, int x, int z, int goalX, int goalZ, int reach, long[] pass) {
+    private int[] behind(ConcurrentHashMap<Long, AtomicReferenceArray<int[]>> shores, CellSource cells, int x, int z,
+                         int goalX, int goalZ, int reach, long[] pass) {
         int sx = Integer.signum(goalX - x);
         int sz = Integer.signum(goalZ - z);
         int[] merged = new int[2 * MAX_SHORE_HEIGHTS];
@@ -252,7 +285,7 @@ public final class NaturalColumns {
             if ((axis == 0 ? sx : sz) == 0) {
                 continue;
             }
-            int[] shore = shore(cells, axis == 0 ? x - sx : x, axis == 0 ? z : z - sz, goalX, goalZ, reach);
+            int[] shore = shore(shores, cells, axis == 0 ? x - sx : x, axis == 0 ? z : z - sz, goalX, goalZ, reach);
             for (int entry : shore) {
                 int bit = shoreHeight(entry);
                 int distance = shoreDistance(entry) + 1;
@@ -295,7 +328,8 @@ public final class NaturalColumns {
      * 来られる高さ（{@link #behind}）もその長さのまま足す。後ろの列から順に引き継ぐので、L字に折れる橋の岸も列ごとに隣を2つ見るだけで分かる
      * ——探すたびに軸の上を辿るとL字を拾えず、拾おうとすれば後ろの象限全体（約4,600列）を読むことになる。
      */
-    private int[] shore(CellSource cells, int x, int z, int goalX, int goalZ, int reach) {
+    private int[] shore(ConcurrentHashMap<Long, AtomicReferenceArray<int[]>> shores, CellSource cells, int x, int z,
+                        int goalX, int goalZ, int reach) {
         if (!cells.isInBounds(x, minY, z)) {
             return NO_SHORE;
         }
@@ -306,7 +340,7 @@ public final class NaturalColumns {
         if (known != null) {
             return known;
         }
-        int[] through = voidBelow(cells, x, z) >= 3 ? behind(cells, x, z, goalX, goalZ, reach, passable(cells, x, z))
+        int[] through = voidBelow(cells, x, z) >= 3 ? behind(shores, cells, x, z, goalX, goalZ, reach, passable(cells, x, z))
                 : NO_SHORE;
         int[] entries = new int[MAX_SHORE_HEIGHTS * 2 + height];
         int count = 0;
@@ -446,19 +480,19 @@ public final class NaturalColumns {
         long key = key(chunkX, chunkZ);
         chunks.remove(key);
         incomplete.remove(key);
-        shores.clear();
+        forgetShores();
     }
 
     /** 読み込みの途中だったチャンクを忘れる。読める範囲が変わる前（組み直しの頭）に呼ぶ。 */
     public void forgetIncomplete() {
         incomplete.clear();
-        shores.clear();
+        forgetShores();
     }
 
     public void clear() {
         chunks.clear();
         incomplete.clear();
-        shores.clear();
+        forgetShores();
     }
 
     private long[] scan(CellSource cells, int chunkX, int chunkZ, long key) {
@@ -526,5 +560,10 @@ public final class NaturalColumns {
             return false;
         }
         return CellData.standable(below) || CellData.water(feet) || CellData.climbable(feet);
+    }
+
+    private void forgetShores() {
+        shores.clear();
+        shoresByWay.forEach(ConcurrentHashMap::clear);
     }
 }

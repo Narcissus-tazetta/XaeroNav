@@ -168,6 +168,11 @@ public interface CellSource {
      */
     boolean strictLimits();
 
+    /** 底の無い空虚の上で、目的地から遠ざかる向きの橋も架けるか（{@link MovementOptions#backwardVoidBridges}）。 */
+    default boolean backwardVoidBridges() {
+        return false;
+    }
+
     /** 案内が架けた橋の、セルごとの連続長。探索はこの続きから数える。 */
     default BridgeRuns bridgeRuns() {
         return BridgeRuns.NONE;

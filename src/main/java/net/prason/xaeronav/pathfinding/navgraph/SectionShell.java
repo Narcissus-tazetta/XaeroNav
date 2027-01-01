@@ -95,8 +95,11 @@ final class SectionShell implements SectionMoves.Mask {
                         merged[w] |= bits[w];
                     }
                 }
-                long[] corridor = naturals.bridgeCorridor(cells, sectionX * SectionMoves.SIZE + lx,
-                        sectionZ * SectionMoves.SIZE + lz, goalX, goalZ, reach, lavaReach);
+                int x = sectionX * SectionMoves.SIZE + lx;
+                int z = sectionZ * SectionMoves.SIZE + lz;
+                long[] corridor = cells.backwardVoidBridges()
+                        ? naturals.bridgeCorridorAnyWay(cells, x, z, reach, lavaReach)
+                        : naturals.bridgeCorridor(cells, x, z, goalX, goalZ, reach, lavaReach);
                 for (int w = 0; w < words; w++) {
                     merged[w] |= corridor[w];
                 }

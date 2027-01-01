@@ -448,6 +448,13 @@ final class NavGraphGuide {
         return current != null && !current.partial() && current.key().goal().equals(goal) ? current.field() : null;
     }
 
+    /** いま出来上がっている、この目的地の{@link #latestFull}が、目的地から遠ざかる奈落の橋も見込んで組まれたか。 */
+    boolean latestBridgesBackwards(BlockPos goal) {
+        Built current = built;
+        return current != null && !current.partial() && current.key().goal().equals(goal)
+                && current.key().options().backwardVoidBridges();
+    }
+
     /** いま出来上がっている、この目的地のガイドが、窓の外を何で見積もって組まれたか（{@link Far#source}）。無ければ{@code null}。 */
     @Nullable Object latestFarSource(BlockPos goal) {
         Built current = built;

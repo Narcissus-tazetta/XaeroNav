@@ -108,11 +108,11 @@ final class BuildMoves {
         // 足りずにどの条件でも失敗するので、効いているかどうかが見えない。
         // カーディナル移動はL1距離を必ず±1変えるので、ここで落ちるのは遠ざかる向きだけになる。
         //
-        // 既知の穴: 奈落の上に浮いた障害物が真横への迂回を強いる地形では経路を失う。踏んだら、
-        // 連続長が短いうちだけ全方位を許す、といった形で緩めること
+        // 横や後ろへ渡らないと上限の内側で行けない地形では、backwardVoidBridgesを立てて探し直す
         if (voidBelow) {
             owner.goalDirected = true;
-            if (Math.abs(x - owner.goalX) + Math.abs(z - owner.goalZ)
+            if (!owner.view.backwardVoidBridges()
+                    && Math.abs(x - owner.goalX) + Math.abs(z - owner.goalZ)
                     >= Math.abs(from.x - owner.goalX) + Math.abs(from.z - owner.goalZ)) {
                 return;
             }

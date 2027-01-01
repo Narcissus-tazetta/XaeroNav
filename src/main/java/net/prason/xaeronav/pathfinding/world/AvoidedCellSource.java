@@ -128,6 +128,11 @@ public final class AvoidedCellSource implements CellSource {
     }
 
     @Override
+    public boolean backwardVoidBridges() {
+        return source.backwardVoidBridges();
+    }
+
+    @Override
     public boolean strictLimits() {
         return source.strictLimits();
     }
