@@ -57,6 +57,30 @@ public final class RouteReview {
     }
 
     /**
+     * {@code steps[from..]}の、窓の中にある最後の点まで進んでから行くと、起点から行くより余計にかかる量の下限（tick）。比べられなければ0。
+     *
+     * <p>目的地が窓の外でも使える。値は外の推定を含むので小さな差は当てにならないが、行き止まりへ伸びた線では、引き返す橋の
+     * 値段がそのまま差に出る。確定を打ち切った点の値は下限なので、差も下限になる。
+     */
+    public static double deadEndTicks(WindowField field, BlockPos start, List<PathStep> steps, int from) {
+        double startValue = field.exact(start.getX(), start.getY(), start.getZ());
+        if (!Double.isFinite(startValue)) {
+            return 0.0;
+        }
+        double walked = 0.0;
+        double extra = 0.0;
+        for (int i = from; i < steps.size(); i++) {
+            BlockPos pos = steps.get(i).pos();
+            if (!field.measuredInWindow(pos.getX(), pos.getZ())) {
+                break;
+            }
+            walked += steps.get(i).cost();
+            extra = walked + field.estimate(pos.getX(), pos.getY(), pos.getZ()) - startValue;
+        }
+        return Math.max(0.0, extra);
+    }
+
+    /**
      * 遠回りの量。
      *
      * @param extraTicks  線に沿って{@code walkedTicks}ぶん進んでから最短で行くのに、最短より余計にかかる量

@@ -200,6 +200,12 @@ public final class PathfindingState {
     private static final double REVIEW_MIN_EXTRA_TICKS = 40.0;
 
     /**
+     * 目的地が窓の外でも、線が行き止まりへ伸びているとして引き直す無駄の量（tick）。目的地から遠ざかる橋も見込んだガイドでだけ見る。
+     * 窓の外の推定のずれでは0〜450、行き止まりの岬へ向かう線では1300以上になった（実機のエンド）。
+     */
+    private static final double DEAD_END_MIN_TICKS = 1000.0;
+
+    /**
      * 見直しで引き直したあと、次に見直すまでに歩く距離（ブロック）。ガイドと探索が食い違って引き直しても遠回りが消えない場所で、
      * 組み直しのたびに線を描き変え続けないための歯止め。
      */
@@ -3005,7 +3011,13 @@ public final class PathfindingState {
         int index = PathProgress.INSTANCE.indexFor(shown.result());
         RouteReview.Detour detour = RouteReview.detour(field, steps.get(index).pos(), steps, index + 1);
         if (!detour.worthReplanning(REVIEW_MIN_EXTRA_TICKS)) {
-            return false;
+            double wasted = navGraphGuide.latestBridgesBackwards(currentGoal)
+                    ? RouteReview.deadEndTicks(field, steps.get(index).pos(), steps, index + 1) : 0.0;
+            if (wasted < DEAD_END_MIN_TICKS) {
+                return false;
+            }
+            LOGGER.debug("XaeroNav: the route leads to a dead end, replanning ({} extra ticks, end={}, player={})",
+                    Math.round(wasted), steps.get(steps.size() - 1).pos().toShortString(), at.toShortString());
         }
         LOGGER.debug("XaeroNav: rebuilt guide shows a detour, replanning ({} extra ticks, reviewed section {} ticks, player={})",
                 Math.round(detour.extraTicks()), Math.round(detour.walkedTicks()), at.toShortString());
