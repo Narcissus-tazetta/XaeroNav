@@ -1508,13 +1508,20 @@ public final class PathfindingState {
         if (notice != null) {
             // 判断はワーカースレッドで行われる。チャットへの出力はメインスレッド専用なのでここで拾う
             if (notice == StuckReason.LIMITS_HELD) {
-                limitsWaiver.offer(legDestination());
-                GameCompat.tell(mc.player, limitsOffer(), false);
+                askToExceedLimits(mc.player);
             } else {
                 GameCompat.tell(mc.player, TextCompat.translatable("hud.xaeronav.unreachable_notice",
                         TextCompat.translatable(stuckHintKey(notice))), false);
             }
         }
+    }
+
+    private boolean askToExceedLimits(Player player) {
+        boolean ask = limitsWaiver.offer(legDestination(), player.blockPosition());
+        if (ask) {
+            GameCompat.tell(player, limitsOffer(), false);
+        }
+        return ask;
     }
 
     private static Component limitsOffer() {
@@ -2341,6 +2348,13 @@ public final class PathfindingState {
             noteTargetStandability(view, target, plan.mode(), plan.waypointIndex());
         }
 
+        DisplayedPath shown = displayed;
+        if (!climbing && (shown == null || shown.result().steps().isEmpty()) && view.canPlaceBlocks()
+                && cutOffByStrictLimits(level, player, start, currentGoal) && askToExceedLimits(player)) {
+            // 探索は省かずに尋ねるだけにする。省くと、許可しない人に上限の内側で近づける所までの線が出なくなる
+            LOGGER.info("XaeroNav: no way on within the strict limits, asking before the search ends (from={}, goal={})",
+                    start.toShortString(), currentGoal.toShortString());
+        }
         SearchBudget budget = searchBudget(forced, climbing, start, margin, navGraphGuided, tuning.searchLimits());
         PendingEscalations.SearchAttempt attempt = budget.attempt();
         CostToGo prepared = preparedGuide(goalGuide, currentGoal, target);
@@ -3081,10 +3095,7 @@ public final class PathfindingState {
         if (level.dimension() != Level.END || strictLimits() || voidCapLifted()) {
             return;
         }
-        WindowField full = navGraphGuide.latestFull(currentGoal);
-        BlockPos at = player.blockPosition();
-        if (full == null || !full.seeded() || full.connects(at.getX(), at.getY(), at.getZ())
-                || BlockDistance.horizontal(at, from) > EXTEND_DISTANCE_BLOCKS) {
+        if (!noWayOnWithinLimits(player, from, currentGoal)) {
             cutOffFrom = null;
             return;
         }
@@ -3093,8 +3104,30 @@ public final class PathfindingState {
             return;
         }
         LOGGER.debug("XaeroNav: no way on within the void bridge limit, ignoring it for this goal (from={}, player={}, goal={})",
-                from.toShortString(), at.toShortString(), currentGoal.toShortString());
+                from.toShortString(), player.blockPosition().toShortString(), currentGoal.toShortString());
         voidCapLiftedFor = currentGoal;
+    }
+
+    /** プレイヤーのそばの{@code from}から、今の上限で組んだ窓のどこへも目的地へ向かう道が繋がらないか。 */
+    private boolean noWayOnWithinLimits(Player player, BlockPos from, BlockPos currentGoal) {
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        BlockPos at = player.blockPosition();
+        return full != null && full.seeded() && !full.connects(at.getX(), at.getY(), at.getZ())
+                && BlockDistance.horizontal(at, from) <= EXTEND_DISTANCE_BLOCKS;
+    }
+
+    /**
+     * 「上限を厳守する」設定のジ・エンドで、上限の内側では目的地へ行けないと窓が示しているか。窓の中の目的地へどこからも
+     * 入れない窓には値が1つも入らず{@link #noWayOnWithinLimits}では分からないので、別に見る。
+     */
+    private boolean cutOffByStrictLimits(Level level, Player player, BlockPos from, BlockPos currentGoal) {
+        if (level.dimension() != Level.END || !strictLimits()) {
+            return false;
+        }
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        boolean nothingEntersGoal = full != null && !full.seeded() && !full.reachesGoal()
+                && GoalSpot.shoreChunksLoaded(level, currentGoal.getX(), currentGoal.getZ());
+        return nothingEntersGoal || noWayOnWithinLimits(player, from, currentGoal);
     }
 
     private boolean voidCapLifted() {

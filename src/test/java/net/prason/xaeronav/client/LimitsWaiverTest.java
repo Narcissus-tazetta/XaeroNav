@@ -13,7 +13,25 @@ class LimitsWaiverTest {
     private static final BlockPos HERE = new BlockPos(100, 64, 0);
     private static final BlockPos ELSEWHERE = new BlockPos(-300, 64, 0);
 
+    private static final BlockPos PLAYER = new BlockPos(0, 64, 0);
+
     private final LimitsWaiver waiver = new LimitsWaiver();
+
+    @Test
+    void doesNotAskAgainAtTheSamePlaceButStillTakesTheAnswer() {
+        assertTrue(waiver.offer(HERE, PLAYER));
+        assertFalse(waiver.offer(HERE, PLAYER.east(2)));
+        assertTrue(waiver.allow(HERE));
+    }
+
+    @Test
+    void asksAgainAfterWalkingAwayOrForAnotherDestinationOrWhenSetAnew() {
+        assertTrue(waiver.offer(HERE, PLAYER));
+        assertTrue(waiver.offer(HERE, PLAYER.east(20)));
+        assertTrue(waiver.offer(ELSEWHERE, PLAYER.east(20)));
+        waiver.clear();
+        assertTrue(waiver.offer(ELSEWHERE, PLAYER.east(20)));
+    }
 
     @Test
     void nothingIsAllowedWithoutBeingAsked() {
@@ -25,7 +43,7 @@ class LimitsWaiverTest {
 
     @Test
     void allowsOnlyTheDestinationItWasAskedFor() {
-        waiver.offer(HERE);
+        waiver.offer(HERE, PLAYER);
         assertFalse(waiver.allow(ELSEWHERE), "古いボタンが別の目的地に効いた");
         assertTrue(waiver.allow(HERE));
         assertTrue(waiver.allows(HERE));
@@ -35,7 +53,7 @@ class LimitsWaiverTest {
 
     @Test
     void clearingTakesThePermissionBack() {
-        waiver.offer(HERE);
+        waiver.offer(HERE, PLAYER);
         waiver.allow(HERE);
         waiver.clear();
         assertFalse(waiver.allows(HERE));

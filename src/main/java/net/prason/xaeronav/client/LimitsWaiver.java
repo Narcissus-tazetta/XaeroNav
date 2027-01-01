@@ -11,12 +11,29 @@ import net.minecraft.core.BlockPos;
  */
 final class LimitsWaiver {
 
+    /** これより動いていなければ同じ場所とみなす。 */
+    private static final double SAME_PLACE_BLOCKS = 8.0;
+
     private volatile @Nullable BlockPos offeredFor;
     private volatile @Nullable BlockPos allowedFor;
 
-    /** {@code destination}へ上限の内側では行けないと知らせ、許可を尋ねた。 */
-    void offer(@Nullable BlockPos destination) {
+    private @Nullable BlockPos askedFor;
+    private @Nullable BlockPos askedAt;
+
+    /**
+     * {@code destination}へ上限の内側では行けないので、許可を受け付ける。
+     *
+     * @return チャットで尋ねるか。{@code at}の近くで同じ目的地について尋ねたばかりなら{@code false}
+     */
+    boolean offer(@Nullable BlockPos destination, BlockPos at) {
         offeredFor = destination;
+        if (destination != null && destination.equals(askedFor)
+                && askedAt.distSqr(at) < SAME_PLACE_BLOCKS * SAME_PLACE_BLOCKS) {
+            return false;
+        }
+        askedFor = destination;
+        askedAt = at;
+        return true;
     }
 
     /** 許可する。今の目的地について尋ねていなければ何もせず{@code false}。 */
@@ -36,5 +53,7 @@ final class LimitsWaiver {
     void clear() {
         offeredFor = null;
         allowedFor = null;
+        askedFor = null;
+        askedAt = null;
     }
 }
