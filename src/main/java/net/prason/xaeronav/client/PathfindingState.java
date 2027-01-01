@@ -2380,7 +2380,7 @@ public final class PathfindingState {
 
         DisplayedPath shown = displayed;
         if (!climbing && (shown == null || shown.result().steps().isEmpty()) && view.canPlaceBlocks()
-                && cutOffByStrictLimits(level, player, start, currentGoal)
+                && cutOffByStrictLimits(level, player, start, currentGoal) && guideBuiltHere(player, currentGoal)
                 && !backwardBridgesUntried(level, currentGoal) && askToExceedLimits(player)) {
             // 探索は省かずに尋ねるだけにする。省くと、許可しない人に上限の内側で近づける所までの線が出なくなる
             LOGGER.info("XaeroNav: no way on within the strict limits, asking before the search ends (from={}, goal={})",
@@ -3157,6 +3157,16 @@ public final class PathfindingState {
         BlockPos at = player.blockPosition();
         return full != null && full.seeded() && !full.connects(at.getX(), at.getY(), at.getZ())
                 && BlockDistance.horizontal(at, from) <= EXTEND_DISTANCE_BLOCKS;
+    }
+
+    /**
+     * 窓のガイドが、今の立ち位置を中心に組まれたものか。前の場所で組んだガイドは、その後に積んだ足場の上を知らないので、
+     * 道が繋がらないことを「行けない」と読めない。
+     */
+    private boolean guideBuiltHere(Player player, BlockPos currentGoal) {
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        BlockPos at = player.blockPosition();
+        return full != null && full.centerX() == at.getX() && full.centerZ() == at.getZ();
     }
 
     /**
