@@ -2342,7 +2342,11 @@ public final class PathfindingState {
         }
         GoalGuide goalGuide = goalGuide(level, player, start, currentGoal, renderRadius, climbing);
         boolean navGraphGuided = goalGuide != null && goalGuide.navGraph();
-        awaitingNavGraph = mayAwait && !navGraphGuided && navGraphGuide.latest(currentGoal) == null
+        // 遠ざかる橋も見込んで組み直している間にあるのは、行けないと示した前のガイドだけ。待たずに探すと、予算を使い切って
+        // 十数秒かかるか、逆向きの線が先に出る（実機のエンド）
+        boolean guideToCome = navGraphGuide.latest(currentGoal) == null
+                || bridgesBackwards() && backwardBridgesUntried(level, currentGoal);
+        awaitingNavGraph = mayAwait && !navGraphGuided && guideToCome
                 && !navGraphGuide.failedRecently()
                 && MonotonicTime.millis() - navGraphWaitStartedMillis <= NAV_GRAPH_WAIT_MILLIS;
         if (awaitingNavGraph) {
@@ -3186,6 +3190,7 @@ public final class PathfindingState {
         LOGGER.info("XaeroNav: no way on within the limits towards the goal, also looking for bridges away from it (goal={})",
                 currentGoal.toShortString());
         backwardBridgesFor = currentGoal;
+        navGraphWaitStartedMillis = MonotonicTime.millis();
         DisplayedPath shown = displayed;
         askIfBackwardBridgesFailFrom = shown == null || shown.result().steps().isEmpty() ? from : null;
     }
