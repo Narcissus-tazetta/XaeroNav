@@ -411,16 +411,8 @@ public final class ChunkView implements CellSource {
         boolean deepFallPossible = !waterEvaporates || canMlgWaterBucket;
         double minDescentTicksPerBlock = descentBound(deepFallPossible, maxFallDamagePoints);
 
-        // クリエイティブは置いても減らないので予算を掛けない（0＝無制限）。設定でも切れる。
-        //
-        // 下限が1なのは0が「無制限」を意味するから——予備の設定が手持ちを上回っても、そこで0にすると
-        // 制限が丸ごと外れて逆に緩くなる。1個だけ使える状態に倒しておけば、足りない経路は緩和の
-        // 梯子（予算を外す段）が受ける。canPlaceBlocksの方に予備を織り込まないのも同じ理由で、
-        // 詰むくらいなら予備を使ってよい
         boolean creative = GameCompat.abilities(player).instabuild;
-        int placedBlockBudget = options.blockBudgetEnabled() && !creative
-                ? Math.max(1, placeableBlocks - options.blockBudgetReserve())
-                : 0;
+        int placedBlockBudget = placedBlockBudget(placeableBlocks, creative, options);
         // クリエイティブは持ち物が空でも置ける（インベントリから好きなブロックを取れる）。
         // 手持ちだけを見ていた頃は、ブロックを持たずにジ・エンドへ来ると橋が1本も生成されず、
         // 島渡りの経路が原理的に出なかった——しかも案内には何も出ないので、
@@ -528,6 +520,23 @@ public final class ChunkView implements CellSource {
             }
         }
         return total;
+    }
+
+    /** いまの持ち物で、経路全体に置いてよい足場の総数。0なら無制限。 */
+    public static int placedBlockBudget(Player player, MovementOptions options) {
+        return placedBlockBudget(countPlaceableBlocks(player), GameCompat.abilities(player).instabuild, options);
+    }
+
+    private static int placedBlockBudget(int placeableBlocks, boolean creative, MovementOptions options) {
+        // クリエイティブは置いても減らないので予算を掛けない（0＝無制限）。設定でも切れる。
+        //
+        // 下限が1なのは0が「無制限」を意味するから——予備の設定が手持ちを上回っても、そこで0にすると
+        // 制限が丸ごと外れて逆に緩くなる。1個だけ使える状態に倒しておけば、足りない経路は緩和の
+        // 梯子（予算を外す段）が受ける。canPlaceBlocksの方に予備を織り込まないのも同じ理由で、
+        // 詰むくらいなら予備を使ってよい
+        return options.blockBudgetEnabled() && !creative
+                ? Math.max(1, placeableBlocks - options.blockBudgetReserve())
+                : 0;
     }
 
     /** このビューがチャンクを掴んでいるか（読み込み済みで、範囲の中）。 */

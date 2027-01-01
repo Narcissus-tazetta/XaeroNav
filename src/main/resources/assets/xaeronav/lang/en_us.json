@@ -148,6 +148,8 @@
   "commands.xaeronav.transit_offer": "XaeroNav: a train looks faster. %1$s (%2$s → %3$s), about %4$s",
   "commands.xaeronav.transit_offer_transfers": "XaeroNav: a train looks faster. %1$s (%2$s → %3$s, %5$d transfers), about %4$s",
   "commands.xaeronav.limits_offer": "XaeroNav: can't reach the destination within your limits (bridges, swimming, falls, jumps, block count). Go past them for this destination only?",
+  "commands.xaeronav.blocks_offer": "XaeroNav: not enough blocks. Bridges and steps to the destination need %1$s, and you can use %2$s (%3$s more needed). Look for a route anyway, for this destination only?",
+  "commands.xaeronav.blocks_offer_at_least": "XaeroNav: not enough blocks. Bridges and steps ahead need at least %1$s, and you can use %2$s (at least %3$s more needed). Look for a route anyway, for this destination only?",
   "commands.xaeronav.limits_offer_accept": "[Allow]",
   "commands.xaeronav.limits_allowed": "XaeroNav: routes past your limits are allowed up to %s",
   "commands.xaeronav.limits_already_allowed": "XaeroNav: already allowed for this destination",

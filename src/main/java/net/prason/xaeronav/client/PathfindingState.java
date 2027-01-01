@@ -1545,18 +1545,61 @@ public final class PathfindingState {
     private boolean askToExceedLimits(Player player) {
         boolean ask = limitsWaiver.offer(legDestination(), player.blockPosition());
         if (ask) {
-            GameCompat.tell(player, limitsOffer(), false);
+            GameCompat.tell(player, limitsOffer(blockShortage(player)), false);
         }
         return ask;
     }
 
-    private static Component limitsOffer() {
+    /** ガイドの道の橋と足場に要るブロックの数と、いま使える数。{@code toGoal}でなければ、窓の中で分かっている所までの数。 */
+    private record BlockShortage(int needed, int usable, boolean toGoal) {
+    }
+
+    /**
+     * 上限の内側で行けない理由がブロックの数なら、その不足。ガイドは手持ちの数を見ずに組むので、ガイドの道に要る数と
+     * 突き合わせる。ガイドの道が無いか、足りているなら{@code null}で、理由は別の上限にある。
+     */
+    private @Nullable BlockShortage blockShortage(Player player) {
+        Level level = Minecraft.getInstance().level;
+        BlockPos currentGoal = goal;
+        WindowField field = currentGoal == null ? null : navGraphGuide.latestFull(currentGoal);
+        int usable = ChunkView.placedBlockBudget(player, tuning().movementOptions());
+        if (level == null || field == null || usable == 0) {
+            return null;
+        }
+        BlockShortage ahead = blocksFrom(level, field, searchStart(player), 0, usable);
+        DisplayedPath shown = displayed;
+        if (ahead == null && shown != null && !shown.result().steps().isEmpty()) {
+            // 置いたばかりの足場の上など、ガイドの点でない所に立っている。線の残りと、その先のガイドの道で数える
+            List<PathStep> steps = shown.result().steps();
+            int placing = Carryover.placements(steps, PathProgress.INSTANCE.indexFor(shown.result()) + 1);
+            ahead = blocksFrom(level, field, steps.get(steps.size() - 1).pos(), placing, usable);
+        }
+        return ahead == null || ahead.needed() <= usable ? null : ahead;
+    }
+
+    /** {@code from}からガイドの道を下って要るブロックの数に{@code already}を足したもの。{@code from}に道が無ければ{@code null}。 */
+    private static @Nullable BlockShortage blocksFrom(Level level, WindowField field, BlockPos from, int already,
+                                                      int usable) {
+        int[] needed = {already};
+        WindowField.Descent descent = field.descend(from.getX(), from.getY(), from.getZ(), (x, y, z) -> {
+            if (level.isEmptyBlock(new BlockPos(x, y - 1, z))) {
+                needed[0]++;
+            }
+        });
+        return descent == null ? null : new BlockShortage(needed[0], usable, descent.reachedGoal());
+    }
+
+    private static Component limitsOffer(@Nullable BlockShortage shortage) {
         Component button = TextCompat.translatable("commands.xaeronav.limits_offer_accept").setStyle(Style.EMPTY
                 .withClickEvent(ChatCoordinateLinks.runCommand(ALLOW_COMMAND))
                 .withHoverEvent(ChatCoordinateLinks.showText(TextCompat.translatable("gui.xaeronav.limits_link.hover")))
                 .withUnderlined(true)
                 .withColor(ChatFormatting.AQUA));
-        return TextCompat.empty().append(TextCompat.translatable("commands.xaeronav.limits_offer")).append(" ")
+        Component reason = shortage == null ? TextCompat.translatable("commands.xaeronav.limits_offer")
+                : TextCompat.translatable(shortage.toGoal() ? "commands.xaeronav.blocks_offer"
+                        : "commands.xaeronav.blocks_offer_at_least", shortage.needed(), shortage.usable(),
+                        shortage.needed() - shortage.usable());
+        return TextCompat.empty().append(reason).append(" ")
                 .append(button);
     }
 

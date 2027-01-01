@@ -148,6 +148,8 @@
   "commands.xaeronav.transit_offer": "XaeroNav: 電車の方が速そうです。%1$s（%2$s → %3$s）で約%4$s",
   "commands.xaeronav.transit_offer_transfers": "XaeroNav: 電車の方が速そうです。%1$s（%2$s → %3$s、乗り換え%5$d回）で約%4$s",
   "commands.xaeronav.limits_offer": "XaeroNav: 設定の上限（橋・潜水・落下・跳躍・ブロック数）の内側では目的地まで行けません。この目的地だけ上限を超えますか？",
+  "commands.xaeronav.blocks_offer": "XaeroNav: ブロックが足りません。目的地までの橋や足場に%1$s個要りますが、使えるのは%2$s個です（あと%3$s個）。この目的地だけ、足りないまま行く経路も探しますか？",
+  "commands.xaeronav.blocks_offer_at_least": "XaeroNav: ブロックが足りません。この先の橋や足場に少なくとも%1$s個要りますが、使えるのは%2$s個です（あと%3$s個以上）。この目的地だけ、足りないまま行く経路も探しますか？",
   "commands.xaeronav.limits_offer_accept": "[許可する]",
   "commands.xaeronav.limits_allowed": "XaeroNav: %s までに限り、上限を超える経路も探します",
   "commands.xaeronav.limits_already_allowed": "XaeroNav: この目的地は許可済みです",
