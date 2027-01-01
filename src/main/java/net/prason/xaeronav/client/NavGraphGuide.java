@@ -11,6 +11,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.apache.logging.log4j.LogManager;
 import org.jspecify.annotations.Nullable;
 import org.apache.logging.log4j.Logger;
@@ -37,6 +38,7 @@ import net.prason.xaeronav.util.ChangeGate;
 import net.prason.xaeronav.util.MonotonicTime;
 import net.prason.xaeronav.util.GameCompat;
 import net.prason.xaeronav.util.DaemonThreads;
+import net.prason.xaeronav.util.PackedXZ;
 
 /**
  * 航法グラフのガイドの作りかけ・出来上がりを持つ。
@@ -541,6 +543,37 @@ final class NavGraphGuide {
                 });
     }
 
+    /** 案内の間にプレイヤーが居たチャンク。メインスレッドだけが触る。 */
+    private final LongOpenHashSet walkedChunks = new LongOpenHashSet();
+
+    /** 案内の間、毎tick呼ぶ。掘る・置くはたいてい自分の足元で起きるので、居たチャンクを次の目的地で読み直す。 */
+    void noteStanding(BlockPos at) {
+        walkedChunks.add(PackedXZ.pack(at.getX() >> 4, at.getZ() >> 4));
+    }
+
+    private long[] takeWalkedChunks() {
+        long[] walked = walkedChunks.toLongArray();
+        walkedChunks.clear();
+        return walked;
+    }
+
+    /**
+     * 前の案内で掘った・架けた所を、使い回すグラフに反映する。反映しないと、来た道を引き返すときに自分の掘った穴や
+     * 架けた橋がまだ無いものとして選ばれる。
+     *
+     * <p>歩いている途中の組み直しではやらない。架けかけの橋が岸として数えられ、上限の内側では渡れない先まで繋がって見えて、
+     * 上限を厳守する設定で「道が無い」と確かめる探索が予算切れまで続いた（実機のエンドで0.3秒が約4秒）。
+     */
+    private static void rereadWalked(NavGraph graph, ChunkView view, long[] walked) {
+        for (long chunk : walked) {
+            int chunkX = PackedXZ.x(chunk);
+            int chunkZ = PackedXZ.z(chunk);
+            if (view.chunkLoaded(chunkX, chunkZ)) {
+                graph.invalidateIfChanged(view.forGraphBuild(), chunkX, chunkZ);
+            }
+        }
+    }
+
     void noteStalled() {
         stalled = true;
     }
@@ -580,6 +613,7 @@ final class NavGraphGuide {
         // この目的地のガイドがまだ無い＝案内を待たせている間だけ全力で組む
         boolean waiting = !(retargeted || built != null && built.key().equals(key));
         int workers = waiting ? WORKERS : rebuildWorkers(mode);
+        long[] walked = waiting ? takeWalkedChunks() : new long[0];
         building = true;
         long myGeneration = generation.incrementAndGet();
         // 段取りの1本が、実際に使った推定の出どころを書く
@@ -587,7 +621,7 @@ final class NavGraphGuide {
         CompletableFuture.supplyAsync(() -> {
                     long began = MonotonicTime.millis();
                     NavGraph.Refreshed refreshed = refresh(key, view, at, window, minY, maxY, farMap, invalidateAround,
-                            workers, usedFar, () -> generation.get() != myGeneration, !waiting ? null : ahead -> {
+                            walked, workers, usedFar, () -> generation.get() != myGeneration, !waiting ? null : ahead -> {
                                 Object source = usedFar.get();
                                 Minecraft.getInstance().execute(() -> {
                                     if (generation.get() == myGeneration && building) {
@@ -707,7 +741,7 @@ final class NavGraphGuide {
 
     /** 段取りの1本で走る。 */
     private NavGraph.@Nullable Refreshed refresh(Key key, ChunkView view, BlockPos at, int window, int minY, int maxY,
-                                                 @Nullable Far farMap, boolean invalidateAround, int workers,
+                                                 @Nullable Far farMap, boolean invalidateAround, long[] walked, int workers,
                                                  AtomicReference<@Nullable Object> usedFar,
                                                  BooleanSupplier cancelled, @Nullable Consumer<WindowField> early) {
         NavGraph current = graph;
@@ -733,6 +767,9 @@ final class NavGraphGuide {
             far = FarField.UNKNOWN;
             farSource = null;
             learned.clear();
+        }
+        if (reusable) {
+            rereadWalked(current, view, walked);
         }
         if (invalidateAround) {
             int chunkX = at.getX() >> 4;
@@ -947,12 +984,15 @@ final class NavGraphGuide {
         releaseAtMillis = MonotonicTime.millis() + KEEP_IDLE_MILLIS;
         WARMED_UP.set(true);
         long myGeneration = generation.incrementAndGet();
+        long[] walked = takeWalkedChunks();
         CompletableFuture.runAsync(() -> {
                     NavGraph current = graph;
                     if (current == null || !key.sameEdges(graphKey, current)) {
                         current = new NavGraph(at, key.minY(), key.maxY());
                         graph = current;
                         graphKey = key;
+                    } else {
+                        rereadWalked(current, view, walked);
                     }
                     if (key.floored()) {
                         current.floorBelow(at.getY());

@@ -230,6 +230,13 @@ public final class NavGraph {
         }
     }
 
+    /** チャンクを読み直し、変わっていたときだけ{@link #invalidateChunk}する。変わっていないチャンクの周りを組み直さないため。 */
+    public void invalidateIfChanged(CellSource cells, int chunkX, int chunkZ) {
+        if (naturals.reread(cells, chunkX, chunkZ)) {
+            invalidateChunk(chunkX, chunkZ);
+        }
+    }
+
     /** 中心から水平{@code radius}より遠いセクションを捨てる。 */
     public void retainWithin(int centerX, int centerZ, int radius) {
         int minX = Math.floorDiv(centerX - radius, SectionMoves.SIZE);

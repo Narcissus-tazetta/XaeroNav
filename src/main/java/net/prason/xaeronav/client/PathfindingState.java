@@ -1387,6 +1387,7 @@ public final class PathfindingState {
             } else {
                 prefetch.clear();
             }
+            navGraphGuide.noteStanding(mc.player.blockPosition());
             if (navGraphGuide.windowCanGrow(mc.level)) {
                 goalGuide(mc.level, mc.player, searchStart(mc.player), currentGoal,
                         ClientCompat.renderDistance(mc.options) * 16, false);

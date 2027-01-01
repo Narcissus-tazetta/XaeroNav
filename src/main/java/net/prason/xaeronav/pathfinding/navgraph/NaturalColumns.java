@@ -422,6 +422,25 @@ public final class NaturalColumns {
         return null;
     }
 
+    /**
+     * 覚えているチャンクを読み直す。まだ覚えていないチャンクと、読めない列があるチャンクは変わっていないものとして扱う。
+     *
+     * @return 立てる所や空いている所が変わっていたか
+     */
+    boolean reread(CellSource cells, int chunkX, int chunkZ) {
+        long key = key(chunkX, chunkZ);
+        long[] known = chunks.remove(key);
+        if (known == null) {
+            return false;
+        }
+        long[] now = scan(cells, chunkX, chunkZ, key);
+        if (incomplete.remove(key) != null) {
+            chunks.put(key, known);
+            return false;
+        }
+        return !Arrays.equals(known, now);
+    }
+
     /** チャンクの中身が変わった。次に引かれたときに読み直す。 */
     public void invalidateChunk(int chunkX, int chunkZ) {
         long key = key(chunkX, chunkZ);

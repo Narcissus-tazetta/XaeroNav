@@ -94,6 +94,33 @@ class WindowFieldTest {
     }
 
     @Test
+    void rereadingAChunkPicksUpATunnelDugAfterTheGraphWasBuilt() {
+        FakeCells cells = world(true);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        NavGraph graph = built(cells, goal, 32, 32, 40);
+        LoadedArea everything = LoadedArea.square(32, 32, 1 << 20);
+        graph.invalidateIfChanged(cells, 2, 3);
+        assertEquals(0, graph.missingSections(32, 32, 40, everything).length);
+
+        // 隙間まで回り込まずに、壁をまっすぐ掘り抜いた
+        cells.set(32, FLOOR_Y + 1, 50, FakeCells.AIR);
+        cells.set(32, FLOOR_Y + 2, 50, FakeCells.AIR);
+        graph.invalidateIfChanged(cells, 2, 3);
+        long[] keys = graph.missingSections(32, 32, 40, everything);
+        assertTrue(graph.build(cells, keys, 0, keys.length, everything, () -> false));
+        WindowField reread = graph.field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        WindowField fresh = built(cells, goal, 32, 32, 40).field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        assertNotNull(reread);
+        assertNotNull(fresh);
+        for (int x = 0; x < 64; x += 3) {
+            for (int z = 0; z < 64; z += 3) {
+                assertEquals(fresh.estimate(x, FLOOR_Y + 1, z), reread.estimate(x, FLOOR_Y + 1, z), 1e-9,
+                        "(" + x + ", " + z + ")");
+            }
+        }
+    }
+
+    @Test
     void keepingCrossSectionEdgesGivesTheSameValues() {
         FakeCells cells = world(true);
         BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
