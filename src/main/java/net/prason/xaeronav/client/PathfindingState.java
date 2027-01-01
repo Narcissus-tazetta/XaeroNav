@@ -539,6 +539,11 @@ public final class PathfindingState {
         }
 
         @Override
+        public boolean awaitingBackwardBridges(Level level, BlockPos currentGoal) {
+            return bridgesBackwards() && backwardBridgesUntried(level, currentGoal);
+        }
+
+        @Override
         public void noteSearchOutcome(BlockPos start, BlockPos planEnd, PathResult result) {
             PathfindingState.this.noteSearchOutcome(start, planEnd, result);
         }

@@ -120,6 +120,9 @@ final class Extend {
         PathfindingState.@Nullable GoalGuide goalGuide(Level level, Player player, BlockPos from,
                                                        BlockPos currentGoal, int renderRadius);
 
+        /** 目的地から遠ざかる橋も見込んだガイドを頼んだが、まだ出来ていないか。 */
+        boolean awaitingBackwardBridges(Level level, BlockPos currentGoal);
+
         /** この探索の結果を詰みの判定へ反映する（{@code PathfindingState#noteSearchOutcome}への委譲）。 */
         void noteSearchOutcome(BlockPos start, BlockPos planEnd, PathResult result);
 
@@ -408,6 +411,12 @@ final class Extend {
         PathfindingState.GoalGuide goalGuide = host.goalGuide(level, player, from, currentGoal, renderRadius);
         boolean navGraphGuided = goalGuide != null && goalGuide.navGraph();
         WindowField guideWindow = navGraphGuided ? (WindowField) goalGuide.costToGo() : null;
+        WindowField shownGuide = host.guide();
+        if (shownGuide != null && host.awaitingBackwardBridges(level, currentGoal)) {
+            // 今のガイドは、この先が行き止まりだと分かったもの。伸ばすと、そこまで橋を架けてから引き返すことになる（実機のエンド）
+            blockExtendUntilNextGuide(from, playerAt, shownGuide);
+            return;
+        }
         if (heldAtGuideWindow(level, player, from, playerAt, currentGoal, renderRadius, navGraphGuided, guideWindow)
                 || heldBeforeTheVoid(level, player, from, playerAt, currentGoal, renderRadius, goalGuide)) {
             return;
