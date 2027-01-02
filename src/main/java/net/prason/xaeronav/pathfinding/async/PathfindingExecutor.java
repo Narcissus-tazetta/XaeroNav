@@ -218,7 +218,7 @@ public final class PathfindingExecutor {
      *
      * <p>掛かるのは置く動作の側だけで、走行を中断するぶん
      * （{@code ActionCosts#TERRAIN_EDIT_INTERRUPTION_TICKS}）には掛からない。減らしたいのは
-     * <b>使う枚数</b>なので枚数に比例する成分だけを割り増す——{@link #trueCost}が割増を
+     * <b>使う枚数</b>なので枚数に比例する成分だけを割り増す——{@link #atRealPrices}が割増を
      * 差し引いて比べられるのも、全ての設置が同じ額だけ膨らんでいるからこそ。
      */
     private static final double THRIFT_PLACEMENT_COST_SCALE = 2.0;
@@ -1125,7 +1125,7 @@ public final class PathfindingExecutor {
      *
      * <p>採るのは<b>設置が減って、本来の値段での総コストが{@link #THRIFT_MAX_COST_INCREASE}以内の
      * 悪化に収まるとき</b>だけ。値段を割り増して解いた以上、そのままの総コストで比べると必ず
-     * 「改善した」ことになってしまうので、割増ぶんを差し引いてから比べる（{@link #trueCost}）。
+     * 「改善した」ことになってしまうので、割増ぶんを差し引いてから比べる（{@link #atRealPrices}）。
      *
      * <h4>共通</h4>
      *
@@ -1159,15 +1159,14 @@ public final class PathfindingExecutor {
         double scale = thrift ? THRIFT_PLACEMENT_COST_SCALE : 1.0;
         SearchLimits refined = new SearchLimits(limits.maxExpandedNodes(), remainingMillis,
                 lowerWeight ? REFINE_HEURISTIC_WEIGHT : limits.heuristicWeight());
-        PathResult attempt = PathSafetyChecker.annotate(view,
+        PathResult attempt = atRealPrices(PathSafetyChecker.annotate(view,
                 run.search(new AStarPathfinder(view, refined, costToGo,
-                        Tolerances.of(view), scale), cancelled));
+                        Tolerances.of(view), scale), cancelled)), scale);
         if (!attempt.complete()) {
             return result;
         }
-        // 元の経路は割増していないので、その総コストがそのまま本来の値段
         double before = totalCost(result);
-        double after = trueCost(attempt, scale);
+        double after = totalCost(attempt);
         // 「安くなった」か「同じくらいの値段で設置が減った」なら採る。後者を許すのが節約の本体で、
         // 買値の上限が THRIFT_MAX_COST_INCREASE（節約を狙っていない引き直しでは0＝従来どおり）
         boolean worthIt = after < before || placements(attempt) < placements(result);
@@ -1196,8 +1195,9 @@ public final class PathfindingExecutor {
     }
 
     /**
-     * 割り増した設置の値段を元に戻した総コスト。<b>2つの経路を同じ値段で比べるためのもの</b>で、
-     * 割増したまま比べると「割増した方の探索が割増した目的関数で勝つ」だけの比較になる。
+     * 割り増した設置の値段を元に戻した経路。<b>2つの経路を同じ値段で比べるためのもの</b>で、
+     * 割増したまま比べると「割増した方の探索が割増した目的関数で勝つ」だけの比較になる。採った経路の値段は
+     * 到着予想・遠回りの見直し・繋ぎ目の直しも読むので、返すのも戻した方。
      *
      * <p>水中で置いた足場だけは差し引きが僅かに足りない（{@code relax}が
      * {@code SUBMERGED_TRAVEL_PENALTY}を辺コスト全体に掛けるため）。<b>ずれる向きは安全側</b>
@@ -1205,9 +1205,18 @@ public final class PathfindingExecutor {
      *
      * @param placementScale その経路を求めた探索が使っていた設置の値段の倍率。1.0なら素通し
      */
-    private static double trueCost(PathResult result, double placementScale) {
-        return totalCost(result)
-                - (placementScale - 1.0) * ActionCosts.PLACE_BLOCK_AIM_TICKS * placements(result);
+    private static PathResult atRealPrices(PathResult result, double placementScale) {
+        if (placementScale == 1.0) {
+            return result;
+        }
+        double markup = (placementScale - 1.0) * ActionCosts.PLACE_BLOCK_AIM_TICKS;
+        List<PathStep> steps = new ArrayList<>(result.steps().size());
+        for (PathStep step : result.steps()) {
+            steps.add(step.bridging() ? new PathStep(step.pos(), step.movement(), step.cost() - markup,
+                    step.bodyCells(), step.digCells(), step.risk(), step.placedBlockPos()) : step);
+        }
+        return new PathResult(steps, result.termination(), result.expandedNodes(), result.distinctNodes(),
+                result.limitsHeld());
     }
 
     private static double totalCost(PathResult result) {
