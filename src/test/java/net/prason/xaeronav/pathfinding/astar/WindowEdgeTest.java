@@ -87,6 +87,22 @@ class WindowEdgeTest {
     }
 
     @Test
+    void stopsOnTheWaterSurface() {
+        // 帯がすべて水（海の上の窓）。床が1つも無くても、水面で終える
+        FakeCells cells = strip("#".repeat(15) + ".".repeat(24) + "#");
+        for (int x = 15; x < 39; x++) {
+            for (int y = 40; y <= 60; y++) {
+                cells.set(x, y, 0, FakeCells.WATER);
+            }
+        }
+        AStarPathfinder pathfinder = new AStarPathfinder(cells);
+        pathfinder.windowEdge(new WindowEdge(0, 0, 20, 30));
+        PathResult result = pathfinder.search(new BlockPos(0, 61, 0), new BlockPos(39, 61, 0), () -> false);
+        assertEquals(PathResult.Termination.REACHED_EDGE, result.termination());
+        assertEquals(20, endX(result));
+    }
+
+    @Test
     void ignoresTheBandWhenStartingInIt() {
         PathResult result = search(new BlockPos(25, 61, 0), new WindowEdge(0, 0, 20, 100));
         assertEquals(PathResult.Termination.REACHED_GOAL, result.termination());

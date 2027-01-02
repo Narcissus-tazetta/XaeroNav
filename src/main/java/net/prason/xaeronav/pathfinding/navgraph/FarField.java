@@ -55,6 +55,14 @@ public interface FarField {
         return onlyWhenGoalOutside() ? UNKNOWN : this;
     }
 
+    /**
+     * 種にする所を絞る前の推定（{@link #forwardOf}）。どこが道に関わるかを選ぶときはこちらを使う——絞った推定は
+     * プレイヤーの足元が{@link Double#POSITIVE_INFINITY}になり、比べる元が無い。
+     */
+    default FarField unrestricted() {
+        return this;
+    }
+
     /** 目的地が窓の外なら{@code outside}、中なら{@code inside}を縁へ置く。 */
     static FarField byGoal(FarField outside, FarField inside) {
         return new FarField() {
@@ -105,6 +113,11 @@ public interface FarField {
             @Override
             public FarField whenGoalInside() {
                 return forwardOf(far.whenGoalInside(), x, y, z);
+            }
+
+            @Override
+            public FarField unrestricted() {
+                return far;
             }
         };
     }

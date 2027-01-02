@@ -11,6 +11,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.apache.logging.log4j.LogManager;
 import org.jspecify.annotations.Nullable;
 import org.apache.logging.log4j.Logger;
@@ -37,6 +38,7 @@ import net.prason.xaeronav.util.ChangeGate;
 import net.prason.xaeronav.util.MonotonicTime;
 import net.prason.xaeronav.util.GameCompat;
 import net.prason.xaeronav.util.DaemonThreads;
+import net.prason.xaeronav.util.PackedXZ;
 
 /**
  * 航法グラフのガイドの作りかけ・出来上がりを持つ。
@@ -149,10 +151,25 @@ final class NavGraphGuide {
     private static final int AHEAD_RADIUS_SEVENTHS = 5;
 
     /**
+     * 現世で先に組むセクションを選ぶ余裕（{@link NavGraph#AHEAD_SLACK_TICKS}の代わり）。地表は見えているので推定の外れが小さく、
+     * 保存地形の14本すべてで500と同じ線のまま組む量が4分の3になった。ネザーで200にすると、溶岩の海で1,400tick遠回りする線が出た。
+     */
+    private static final double SURFACE_SLACK_TICKS = 200.0;
+
+    /**
      * JITを温めるために組む窓の半径。初回の組み立ては、JITが冷えたままだと温まった後の2.5倍かかる（実機の保存地形で
      * 2.3〜2.7秒 → 0.9秒）。半径64を1回組んでおくと初回が約28%縮み、128に広げても縮み方は変わらなかった。
      */
     private static final int WARM_UP_WINDOW = 64;
+
+    /**
+     * 温めで、先出しのガイド（{@link NavGraph#refreshAhead}）を作る回数。窓全体のガイドとは確定させる順番の計算が違い、
+     * 窓を組むだけでは温まらない（起動後1回目のガイドが実機で328〜501ms → 205〜219ms。40回にしても縮み方は同じ）。
+     */
+    private static final int WARM_UP_AHEAD_GUIDES = 12;
+
+    /** 先出しのガイドを温めるときに置く、仮の目的地までの距離（ブロック）。窓の外なら何でもよい。 */
+    private static final int WARM_UP_GOAL_BLOCKS = 1_000;
 
     /** 温めの並列度。ワールドに入った直後はチャンクの読み込みと描画で忙しいので、全力では組まない。 */
     private static final int WARM_UP_WORKERS = 2;
@@ -289,6 +306,8 @@ final class NavGraphGuide {
     private volatile boolean retargeted;
     // 縮めて組んだ窓。チャンクが届いたら動いていなくても組み直す。メインスレッドだけが触る
     private @Nullable ShrunkWindow shrunk;
+    // 推定を待つ間に組み始めた目的地（prepareFor）。メインスレッドだけが触る
+    private @Nullable BlockPos preparedFor;
     // 直近の探索が前進できなかった。ワーカースレッド（whenComplete）が立て、forGoalが落とす
     private volatile boolean stalled;
     private long nextStallRebuildMillis;
@@ -429,6 +448,13 @@ final class NavGraphGuide {
         return current != null && !current.partial() && current.key().goal().equals(goal) ? current.field() : null;
     }
 
+    /** いま出来上がっている、この目的地の{@link #latestFull}が、目的地から遠ざかる奈落の橋も見込んで組まれたか。 */
+    boolean latestBridgesBackwards(BlockPos goal) {
+        Built current = built;
+        return current != null && !current.partial() && current.key().goal().equals(goal)
+                && current.key().options().backwardVoidBridges();
+    }
+
     /** いま出来上がっている、この目的地のガイドが、窓の外を何で見積もって組まれたか（{@link Far#source}）。無ければ{@code null}。 */
     @Nullable Object latestFarSource(BlockPos goal) {
         Built current = built;
@@ -500,10 +526,20 @@ final class NavGraphGuide {
         long myGeneration = generation.get();
         CompletableFuture.runAsync(() -> {
                     long began = MonotonicTime.millis();
-                    NavGraph.Refreshed warmed = new NavGraph(goal, graphMinY, graphMaxY).refresh(view::forGraphBuild,
-                            at.getX(), at.getZ(), WARM_UP_WINDOW,
-                            LoadedArea.chunks(at.getX(), at.getZ(), WARM_UP_WINDOW, view::chunkLoaded),
-                            FarField.straightLineTo(goal), pool, WARM_UP_WORKERS, () -> generation.get() != myGeneration);
+                    LoadedArea loaded = LoadedArea.chunks(at.getX(), at.getZ(), WARM_UP_WINDOW, view::chunkLoaded);
+                    BooleanSupplier cancelled = () -> generation.get() != myGeneration;
+                    NavGraph small = new NavGraph(goal, graphMinY, graphMaxY);
+                    NavGraph.Refreshed warmed = small.refresh(view::forGraphBuild, at.getX(), at.getZ(), WARM_UP_WINDOW,
+                            loaded, FarField.straightLineTo(goal), pool, WARM_UP_WORKERS, cancelled);
+                    for (int i = 0; warmed != null && i < WARM_UP_AHEAD_GUIDES; i++) {
+                        BlockPos far = at.offset((i & 1) == 0 ? WARM_UP_GOAL_BLOCKS : -WARM_UP_GOAL_BLOCKS, 0,
+                                (i & 2) == 0 ? WARM_UP_GOAL_BLOCKS : -WARM_UP_GOAL_BLOCKS);
+                        if (small.refreshAhead(view::forGraphBuild, at.getX(), at.getZ(), WARM_UP_WINDOW, loaded,
+                                FarField.straightLineTo(far), WindowRides.NONE, at, pool, WARM_UP_WORKERS,
+                                cancelled) == null) {
+                            warmed = null;
+                        }
+                    }
                     LOGGER.info("XaeroNav: nav graph warm-up ({}ms, {})", MonotonicTime.millis() - began,
                             warmed == null ? "stopped because a goal was set" : "sections=" + warmed.sectionsBuilt());
                 }, coordinator)
@@ -512,6 +548,37 @@ final class NavGraphGuide {
                         LOGGER.warn("XaeroNav: nav graph warm-up failed (navigation is unaffected)", error);
                     }
                 });
+    }
+
+    /** 案内の間にプレイヤーが居たチャンク。メインスレッドだけが触る。 */
+    private final LongOpenHashSet walkedChunks = new LongOpenHashSet();
+
+    /** 案内の間、毎tick呼ぶ。掘る・置くはたいてい自分の足元で起きるので、居たチャンクを次の目的地で読み直す。 */
+    void noteStanding(BlockPos at) {
+        walkedChunks.add(PackedXZ.pack(at.getX() >> 4, at.getZ() >> 4));
+    }
+
+    private long[] takeWalkedChunks() {
+        long[] walked = walkedChunks.toLongArray();
+        walkedChunks.clear();
+        return walked;
+    }
+
+    /**
+     * 前の案内で掘った・架けた所を、使い回すグラフに反映する。反映しないと、来た道を引き返すときに自分の掘った穴や
+     * 架けた橋がまだ無いものとして選ばれる。
+     *
+     * <p>歩いている途中の組み直しではやらない。架けかけの橋が岸として数えられ、上限の内側では渡れない先まで繋がって見えて、
+     * 上限を厳守する設定で「道が無い」と確かめる探索が予算切れまで続いた（実機のエンドで0.3秒が約4秒）。
+     */
+    private static void rereadWalked(NavGraph graph, ChunkView view, long[] walked) {
+        for (long chunk : walked) {
+            int chunkX = PackedXZ.x(chunk);
+            int chunkZ = PackedXZ.z(chunk);
+            if (view.chunkLoaded(chunkX, chunkZ)) {
+                graph.invalidateIfChanged(view.forGraphBuild(), chunkX, chunkZ);
+            }
+        }
     }
 
     void noteStalled() {
@@ -553,6 +620,7 @@ final class NavGraphGuide {
         // この目的地のガイドがまだ無い＝案内を待たせている間だけ全力で組む
         boolean waiting = !(retargeted || built != null && built.key().equals(key));
         int workers = waiting ? WORKERS : rebuildWorkers(mode);
+        long[] walked = waiting ? takeWalkedChunks() : new long[0];
         building = true;
         long myGeneration = generation.incrementAndGet();
         // 段取りの1本が、実際に使った推定の出どころを書く
@@ -560,7 +628,7 @@ final class NavGraphGuide {
         CompletableFuture.supplyAsync(() -> {
                     long began = MonotonicTime.millis();
                     NavGraph.Refreshed refreshed = refresh(key, view, at, window, minY, maxY, farMap, invalidateAround,
-                            workers, usedFar, () -> generation.get() != myGeneration, !waiting ? null : ahead -> {
+                            walked, workers, usedFar, () -> generation.get() != myGeneration, !waiting ? null : ahead -> {
                                 Object source = usedFar.get();
                                 Minecraft.getInstance().execute(() -> {
                                     if (generation.get() == myGeneration && building) {
@@ -680,7 +748,7 @@ final class NavGraphGuide {
 
     /** 段取りの1本で走る。 */
     private NavGraph.@Nullable Refreshed refresh(Key key, ChunkView view, BlockPos at, int window, int minY, int maxY,
-                                                 @Nullable Far farMap, boolean invalidateAround, int workers,
+                                                 @Nullable Far farMap, boolean invalidateAround, long[] walked, int workers,
                                                  AtomicReference<@Nullable Object> usedFar,
                                                  BooleanSupplier cancelled, @Nullable Consumer<WindowField> early) {
         NavGraph current = graph;
@@ -706,6 +774,9 @@ final class NavGraphGuide {
             far = FarField.UNKNOWN;
             farSource = null;
             learned.clear();
+        }
+        if (reusable) {
+            rereadWalked(current, view, walked);
         }
         if (invalidateAround) {
             int chunkX = at.getX() >> 4;
@@ -755,9 +826,10 @@ final class NavGraphGuide {
 
     /**
      * 窓の縁へ置く推定。{@link NavGraph}がセクションを組み終えるたびに引くので、組んでいる間に差し替わった推定が使われる。
-     * 段取りの1本だけが触る。
+     * 段取りの1本だけが触る。例外は{@link #replaced}で、組んでいるワーカーからも呼ばれる（段取りの1本はその間待っているので、
+     * 書き込みと重ならない）。
      */
-    private final class Seeds implements Supplier<FarField> {
+    private final class Seeds implements NavGraph.OutsideSource {
         private final Key key;
         private final @Nullable Far first;
         private final BlockPos at;
@@ -779,7 +851,26 @@ final class NavGraphGuide {
 
         @Override
         public FarField get() {
-            Far farMap = current == null ? latest() : settled();
+            return use(current == null ? latest() : settled());
+        }
+
+        @Override
+        public FarField now() {
+            return use(latest());
+        }
+
+        @Override
+        public boolean replaced() {
+            Far farMap = latest();
+            return (farMap == null ? null : farMap.source()) != farSource;
+        }
+
+        @Override
+        public double slackTicks() {
+            return key.floored() ? SURFACE_SLACK_TICKS : NavGraph.AHEAD_SLACK_TICKS;
+        }
+
+        private FarField use(@Nullable Far farMap) {
             Object source = farMap == null ? null : farMap.source();
             FarField shown = current;
             if (shown != null && source == farSource) {
@@ -848,6 +939,7 @@ final class NavGraphGuide {
         latestFar = null;
         building = false;
         shrunk = null;
+        preparedFor = null;
         rebuildRequested = false;
         stalled = false;
         retargeted = false;
@@ -863,10 +955,29 @@ final class NavGraphGuide {
 
     /**
      * 目的地が決まる前に、プレイヤーの周りのセクションを組んでおく。地図を開いたら目的地を決めることが多いので、決まってから
-     * 組み始めるより最初の線が早く出る。目的地が決まれば打ち切られ、組み終えた分は{@link #refresh}が引き継ぐ。
+     * 組み始めるより最初の線が早く出る。すぐ決める人にも間に合うよう全力で組む（実機: 開いて2秒で決めると最初の線が約90ms縮む。
+     * 地図のフレーム時間は、4スレッドに縛っても歩きながらの並列度と変わらなかった）。目的地が決まれば
+     * 打ち切られ、組み終えた分は{@link #refresh}が引き継ぐ。
      * <b>メインスレッドから呼ぶこと。</b>
      */
     void prepare(Level level, Player player, int renderRadius, MovementOptions options) {
+        prepare(level, player, null, renderRadius, options);
+    }
+
+    /**
+     * 目的地{@code goal}は決まったが、窓の外の推定がまだ出来ていない間に組んでおく。推定が無いと、どこが道に関わるかは
+     * 選べないので、目的地への直線に近い列から組む。推定が出来れば打ち切られ、残りは{@link #forGoal}が選んで組む。
+     * 毎tick呼んでよい。<b>メインスレッドから呼ぶこと。</b>
+     */
+    void prepareFor(Level level, Player player, BlockPos goal, int renderRadius, MovementOptions options) {
+        if (!goal.equals(preparedFor)) {
+            preparedFor = goal;
+            prepare(level, player, goal, renderRadius, options);
+        }
+    }
+
+    private void prepare(Level level, Player player, @Nullable BlockPos goal, int renderRadius,
+                         MovementOptions options) {
         // エンドの辺は目的地の向きに依存するので、先に組んでも使えない
         if (building || level.dimension() == Level.END || failedRecently()) {
             return;
@@ -877,24 +988,26 @@ final class NavGraphGuide {
         ChunkView view = ChunkView.capture(level, player, new SearchBounds(at.getX() - window, key.minY(),
                 at.getZ() - window, at.getX() + window, key.maxY(), at.getZ() + window), options);
         LoadedArea loaded = LoadedArea.chunks(at.getX(), at.getZ(), window, view::chunkLoaded);
-        int workers = rebuildWorkers(XaeroNavConfig.INSTANCE.routingMode());
         releaseAtMillis = MonotonicTime.millis() + KEEP_IDLE_MILLIS;
         WARMED_UP.set(true);
         long myGeneration = generation.incrementAndGet();
+        long[] walked = takeWalkedChunks();
         CompletableFuture.runAsync(() -> {
                     NavGraph current = graph;
                     if (current == null || !key.sameEdges(graphKey, current)) {
                         current = new NavGraph(at, key.minY(), key.maxY());
                         graph = current;
                         graphKey = key;
+                    } else {
+                        rereadWalked(current, view, walked);
                     }
                     if (key.floored()) {
                         current.floorBelow(at.getY());
                     }
                     long began = MonotonicTime.millis();
-                    int built = current.prepare(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, pool, workers,
+                    int built = current.prepare(view::forGraphBuild, at.getX(), at.getZ(), window, loaded, goal, pool, WORKERS,
                             () -> generation.get() != myGeneration);
-                    LOGGER.debug("XaeroNav: nav graph prepared before a goal is set ({}ms, {})",
+                    LOGGER.debug("XaeroNav: nav graph prepared before the guide ({}ms, {})",
                             MonotonicTime.millis() - began, built < 0 ? "stopped" : "sections=" + built);
                 }, coordinator)
                 .whenComplete((ignored, error) -> {

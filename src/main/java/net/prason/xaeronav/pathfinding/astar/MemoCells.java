@@ -5,6 +5,7 @@ import java.util.Arrays;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 import net.minecraft.core.BlockPos;
+import net.prason.xaeronav.pathfinding.world.BridgeRuns;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.pathfinding.world.MinecartState;
 import net.prason.xaeronav.pathfinding.world.MountState;
@@ -166,8 +167,18 @@ final class MemoCells implements CellSource {
     }
 
     @Override
+    public boolean backwardVoidBridges() {
+        return source.backwardVoidBridges();
+    }
+
+    @Override
     public boolean strictLimits() {
         return source.strictLimits();
+    }
+
+    @Override
+    public BridgeRuns bridgeRuns() {
+        return source.bridgeRuns();
     }
 
     @Override

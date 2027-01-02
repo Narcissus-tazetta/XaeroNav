@@ -14,8 +14,11 @@ import org.apache.logging.log4j.Logger;
 
 import org.apache.logging.log4j.LogManager;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.sounds.SoundEvents;
@@ -25,6 +28,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.phys.Vec3;
 import net.prason.xaeronav.config.XaeroNavConfig;
+import net.prason.xaeronav.pathfinding.world.MovementOptions;
 import net.prason.xaeronav.util.ChangeGate;
 import net.prason.xaeronav.util.MonotonicTime;
 import net.prason.xaeronav.pathfinding.astar.Carryover;
@@ -52,6 +56,7 @@ import net.prason.xaeronav.sable.SableVehicles;
 import net.prason.xaeronav.pathfinding.navgraph.RouteReview;
 import net.prason.xaeronav.pathfinding.navgraph.WindowField;
 import net.prason.xaeronav.pathfinding.world.AvoidedCellSource;
+import net.prason.xaeronav.pathfinding.world.BridgeRuns;
 import net.prason.xaeronav.pathfinding.world.CellData;
 import net.prason.xaeronav.pathfinding.world.ChunkView;
 import net.prason.xaeronav.pathfinding.world.SearchBounds;
@@ -71,15 +76,20 @@ public final class PathfindingState {
 
     public static final PathfindingState INSTANCE = new PathfindingState();
 
+    /** 上限越えを許可するコマンド。チャットのボタンも同じものを走らせる。 */
+    static final String ALLOW_COMMAND = "/xaeronav allow";
+    /** {@link #showFirstLook}で、途中までの線を見せるのに要る前進（ブロック）。 */
+    private static final double FIRST_LOOK_ADVANCE_BLOCKS = 16.0;
+
     private static final Logger LOGGER = LogManager.getLogger();
 
     /** 着地できる地面を探す深さ（ブロック）。{@code StanceFinder.VERTICAL_SEARCH}に合わせる。 */
     private static final int LANDING_GROUND_SEARCH_BLOCKS = 32;
     /**
-     * ネザーの先読み生成中に、探索を窓の縁で終える帯の幅（{@link WindowEdge}）。目的地が窓の中心からこれより内側なら使わない
-     * （目的地そのものを狙えば足りる）。bench 4種48本（先読み50/秒・100/秒）で16を測った
+     * 探索を窓の縁で終える帯の幅（{@link WindowEdge}）。目的地が窓の中心からこれより内側なら使わない
+     * （目的地そのものを狙えば足りる）
      */
-    private static final int NETHER_EDGE_BAND_BLOCKS = 16;
+    private static final int EDGE_BAND_BLOCKS = 16;
 
     /** 到着表示を出しておく長さ（tick）。過ぎたら目的地ごと片付ける。 */
     private static final int ARRIVAL_DISPLAY_TICKS = 100;
@@ -91,6 +101,8 @@ public final class PathfindingState {
 
     /** 目的地の列が読み込まれたかを見に行く間隔。見るたびに列を縦に走査するので毎tickは見ない。 */
     private static final int GOAL_RESOLVE_CHECK_TICKS = 20;
+    /** 足場の無い列の目的地を、架けた橋の高さへ揃え始める距離。 */
+    private static final double MIDAIR_GOAL_RAISE_BLOCKS = 32.0;
 
     /**
      * 打ち切られた経路の末端がこの距離まで近づいたら、その先を計算し直す（ブロック）。
@@ -186,6 +198,12 @@ public final class PathfindingState {
      * 45tickの遠回りを4.6%として見逃して最後まで抱えていた（地中始点の模型で最適の1.03倍）。
      */
     private static final double REVIEW_MIN_EXTRA_TICKS = 40.0;
+
+    /**
+     * 目的地が窓の外でも、線が行き止まりへ伸びているとして引き直す無駄の量（tick）。目的地から遠ざかる橋も見込んだガイドでだけ見る。
+     * 窓の外の推定のずれでは0〜450、行き止まりの岬へ向かう線では1300以上になった（実機のエンド）。
+     */
+    private static final double DEAD_END_MIN_TICKS = 1000.0;
 
     /**
      * 見直しで引き直したあと、次に見直すまでに歩く距離（ブロック）。ガイドと探索が食い違って引き直しても遠回りが消えない場所で、
@@ -324,7 +342,13 @@ public final class PathfindingState {
     // （GoalSpot.resolveGoalStandable）。寄せ終えたらnull
     private volatile @Nullable BlockPos unresolvedGoal;
     private volatile @Nullable DisplayedPath displayed;
+    private volatile @Nullable FirstLook firstLook;
+    /** 案内した橋の連続長。経路を引き直しても、架け終わった橋の続きから数えるために残す。 */
+    private final BridgeRuns bridgeRuns = new BridgeRuns();
+
+    private final LimitsWaiver limitsWaiver = new LimitsWaiver();
     private int ticksSinceGoalResolveCheck;
+    private int ticksSinceMidairGoalCheck;
     private volatile boolean computing;
     private volatile boolean arrived;
     // 地上へ出る経路が出せなかった地点。掘削を切っている・密閉された場所では中継区間そのものが
@@ -481,6 +505,12 @@ public final class PathfindingState {
         @Override
         public void setDisplayed(DisplayedPath path) {
             displayed = path;
+            bridgeRuns.note(path.result().steps());
+        }
+
+        @Override
+        public BridgeRuns bridgeRuns() {
+            return bridgeRuns;
         }
 
         @Override
@@ -515,8 +545,29 @@ public final class PathfindingState {
         }
 
         @Override
+        public boolean awaitingBackwardBridges(Level level, BlockPos currentGoal) {
+            return bridgesBackwards() && backwardBridgesUntried(level, currentGoal);
+        }
+
+        @Override
         public void noteSearchOutcome(BlockPos start, BlockPos planEnd, PathResult result) {
             PathfindingState.this.noteSearchOutcome(start, planEnd, result);
+        }
+
+        @Override
+        public void noteLimitsHeld(BlockPos end) {
+            stuckTracker.noteLimitsHeld(end);
+        }
+
+        @Override
+        public boolean wandersUnderLimits(BlockPos start, BlockPos end, PathResult result) {
+            BlockPos currentGoal = goal;
+            return currentGoal != null && stuckTracker.wandersUnderLimits(start, end, currentGoal, result);
+        }
+
+        @Override
+        public NavigationTuning tuning() {
+            return PathfindingState.this.tuning();
         }
 
         @Override
@@ -555,7 +606,7 @@ public final class PathfindingState {
                 ? null
                 : new StopProgress(stops.passed() + 1, stops.passed() + stops.remainingStops());
 
-        navigationView = new NavigationView(goal, flying, arrived, computing || awaitingNavGraph, stuckTracker.reason(), displayed,
+        navigationView = new NavigationView(goal, flying, arrived, computing || awaitingNavGraph, stuckTracker.reason(), shownPath(),
                 coarseRoutes.route(), coarseRoutes.refined(), passedWaypoints, rerouteNoticeTicks > 0,
                 mountNoticeTicks > 0 ? mountNotice : null,
                 flying ? flight.route() : FlightRoute.NONE, skyPillar(), hopArrival(),
@@ -670,6 +721,7 @@ public final class PathfindingState {
             return null;
         }
         stops.clear();
+        limitsWaiver.clear();
         hop = null;
         detourOrigin = null;
         return beginLeg(goal);
@@ -904,6 +956,34 @@ public final class PathfindingState {
     }
 
     /**
+     * 目的地が足場の無い列（奈落の上など）にあり、そこへ向けて架けた橋がそれより高ければ、目的地を橋の高さへ揃える。
+     * 揃えたなら{@code true}。
+     *
+     * <p>橋は下へは架けられないので、高い所から架け始めると真上まで行っても指定の高さへ降りられず、あと数マスで
+     * 「行けない」になる。足場の無い列の高さは地図の推定か大まかな指定で、その高さに意味は無い。
+     */
+    private boolean raiseMidairGoal(Level level, Player player) {
+        BlockPos current = goal;
+        DisplayedPath shown = displayed;
+        if (current == null || unresolvedGoal != null || flying || arrived
+                || ticksSinceMidairGoalCheck++ < GOAL_RESOLVE_CHECK_TICKS) {
+            return false;
+        }
+        ticksSinceMidairGoalCheck = 0;
+        BlockPos standing = player.blockPosition();
+        if (shown != null && shown.result().complete()
+                || BlockDistance.horizontal(standing, current) > MIDAIR_GOAL_RAISE_BLOCKS
+                || !GoalSpot.stuckAboveMidair(level, standing, current)) {
+            return false;
+        }
+        BlockPos raised = new BlockPos(current.getX(), standing.getY(), current.getZ());
+        LOGGER.info("XaeroNav: goal is in mid-air below the bridge, raised it to the bridge ({} -> {})",
+                current.toShortString(), raised.toShortString());
+        retargetGoal(raised);
+        return true;
+    }
+
+    /**
      * 目的地を同じ列の別の高さ（か、すぐ近くの列。{@link GoalSpot#SHORE_RADIUS_BLOCKS}）へ差し替える。{@link #setGoal}と違って、引いてある経路は消さない。
      *
      * <p>消すと航法グラフを窓全体から組み直すまで経路が出ない（実機のネザー: 寄せ直しから約19秒）。高さが変わっても
@@ -911,6 +991,10 @@ public final class PathfindingState {
      * 組み直すのはガイドだけで済む。
      */
     private void retargetGoal(BlockPos resolved) {
+        if (bridgesBackwards()) {
+            // 近くの列へ寄せただけで見込みを戻すと、行き止まりだと分かっている先へもう一度線を伸ばす（実機のエンド）
+            backwardBridgesFor = resolved;
+        }
         goal = resolved;
         GoalWaypoint.sync(markerPoints(resolved));
         coarseRoutes.retarget(resolved);
@@ -978,10 +1062,45 @@ public final class PathfindingState {
         restartLeg(legRequested);
     }
 
+    /** チャットで尋ねた目的地に限り、設定の上限を超える経路も探す。尋ねた目的地へ向かっていなければ{@code false}。 */
+    boolean allowOverLimits() {
+        if (goal == null || !limitsWaiver.allow(legDestination())) {
+            return false;
+        }
+        LOGGER.info("XaeroNav: allowed routes over the limits for {}", legDestination().toShortString());
+        restartLeg(legRequested);
+        return true;
+    }
+
+    /** 今の目的地へ、設定に反して上限越えを許しているか。 */
+    boolean limitsWaived() {
+        return limitsWaiver.allows(legDestination());
+    }
+
+    private boolean strictLimits() {
+        return XaeroNavConfig.INSTANCE.strictLimits() && !limitsWaived();
+    }
+
+    /** 今の目的地へ向かう探索に許す手。先の区間（{@link LegPreview}）は許可の外なので設定のまま。 */
+    MovementOptions movementOptions() {
+        MovementOptions options = XaeroNavConfig.INSTANCE.movementOptions(strictLimits());
+        if (voidCapLifted()) {
+            return options.withoutVoidBridgeCap();
+        }
+        return bridgesBackwards() ? options.withBackwardVoidBridges() : options;
+    }
+
+    private NavigationTuning tuning() {
+        NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning(strictLimits());
+        return new NavigationTuning(tuning.searchHorizontalMargin(), movementOptions(), tuning.searchLimits(),
+                tuning.costToGoGuideEnabled());
+    }
+
     /** 案内を終える。経由地も消す。 */
     public void clear() {
         TransitGuide.INSTANCE.onLegChanged();
         stops.clear();
+        limitsWaiver.clear();
         hop = null;
         detourOrigin = null;
         legPreview.clear();
@@ -1005,6 +1124,7 @@ public final class PathfindingState {
         this.unresolvedGoal = null;
         this.legRequested = null;
         this.displayed = null;
+        this.bridgeRuns.clear();
         this.lastStart = null;
         this.arrived = false;
         this.surfaceLegFailedAt = null;
@@ -1012,6 +1132,10 @@ public final class PathfindingState {
         this.voxelGuide.clear();
         this.prefetch.clear();
         this.navGraphGuide.clear();
+        this.voidCapLiftedFor = null;
+        this.backwardBridgesFor = null;
+        this.askIfBackwardBridgesFailFrom = null;
+        this.cutOffFrom = null;
         this.awaitingNavGraph = false;
         this.drawnWithoutNavGraph = false;
         this.replanTriedWith = null;
@@ -1283,15 +1407,17 @@ public final class PathfindingState {
             } else {
                 prefetch.clear();
             }
+            navGraphGuide.noteStanding(mc.player.blockPosition());
             if (navGraphGuide.windowCanGrow(mc.level)) {
                 goalGuide(mc.level, mc.player, searchStart(mc.player), currentGoal,
                         ClientCompat.renderDistance(mc.options) * 16, false);
             }
+            askOnceBackwardBridgesFail(mc.level, mc.player, currentGoal);
             if (TransitGuide.INSTANCE.holdsRoute()) {
                 // 電車が運んでいる間は歩きの経路に意味がない。引くと、動くたびに「経路から外れた」と引き直し続ける
                 return;
             }
-            if (resolveGoalOnceLoaded(mc.level)) {
+            if (resolveGoalOnceLoaded(mc.level) || raiseMidairGoal(mc.level, mc.player)) {
                 return;
             }
             if (nextLegAfterStop(mc.player)) {
@@ -1402,9 +1528,79 @@ public final class PathfindingState {
         StuckReason notice = stuckTracker.takePendingNotice();
         if (notice != null) {
             // 判断はワーカースレッドで行われる。チャットへの出力はメインスレッド専用なのでここで拾う
-            GameCompat.tell(mc.player, TextCompat.translatable("hud.xaeronav.unreachable_notice",
-                    TextCompat.translatable(stuckHintKey(notice))), false);
+            if (notice == StuckReason.LIMITS_HELD) {
+                if (backwardBridgesUntried(mc.level, goal)) {
+                    bridgeBackwards(goal, searchStart(mc.player));
+                    stuckTracker.reset();
+                } else {
+                    askToExceedLimits(mc.player);
+                }
+            } else {
+                GameCompat.tell(mc.player, TextCompat.translatable("hud.xaeronav.unreachable_notice",
+                        TextCompat.translatable(stuckHintKey(notice))), false);
+            }
         }
+    }
+
+    private boolean askToExceedLimits(Player player) {
+        boolean ask = limitsWaiver.offer(legDestination(), player.blockPosition());
+        if (ask) {
+            GameCompat.tell(player, limitsOffer(blockShortage(player)), false);
+        }
+        return ask;
+    }
+
+    /** ガイドの道の橋と足場に要るブロックの数と、いま使える数。{@code toGoal}でなければ、窓の中で分かっている所までの数。 */
+    private record BlockShortage(int needed, int usable, boolean toGoal) {
+    }
+
+    /**
+     * 上限の内側で行けない理由がブロックの数なら、その不足。ガイドは手持ちの数を見ずに組むので、ガイドの道に要る数と
+     * 突き合わせる。ガイドの道が無いか、足りているなら{@code null}で、理由は別の上限にある。
+     */
+    private @Nullable BlockShortage blockShortage(Player player) {
+        Level level = Minecraft.getInstance().level;
+        BlockPos currentGoal = goal;
+        WindowField field = currentGoal == null ? null : navGraphGuide.latestFull(currentGoal);
+        int usable = ChunkView.placedBlockBudget(player, tuning().movementOptions());
+        if (level == null || field == null || usable == 0) {
+            return null;
+        }
+        BlockShortage ahead = blocksFrom(level, field, searchStart(player), 0, usable);
+        DisplayedPath shown = displayed;
+        if (ahead == null && shown != null && !shown.result().steps().isEmpty()) {
+            // 置いたばかりの足場の上など、ガイドの点でない所に立っている。線の残りと、その先のガイドの道で数える
+            List<PathStep> steps = shown.result().steps();
+            int placing = Carryover.placements(steps, PathProgress.INSTANCE.indexFor(shown.result()) + 1);
+            ahead = blocksFrom(level, field, steps.get(steps.size() - 1).pos(), placing, usable);
+        }
+        return ahead == null || ahead.needed() <= usable ? null : ahead;
+    }
+
+    /** {@code from}からガイドの道を下って要るブロックの数に{@code already}を足したもの。{@code from}に道が無ければ{@code null}。 */
+    private static @Nullable BlockShortage blocksFrom(Level level, WindowField field, BlockPos from, int already,
+                                                      int usable) {
+        int[] needed = {already};
+        WindowField.Descent descent = field.descend(from.getX(), from.getY(), from.getZ(), (x, y, z) -> {
+            if (level.isEmptyBlock(new BlockPos(x, y - 1, z))) {
+                needed[0]++;
+            }
+        });
+        return descent == null ? null : new BlockShortage(needed[0], usable, descent.reachedGoal());
+    }
+
+    private static Component limitsOffer(@Nullable BlockShortage shortage) {
+        Component button = TextCompat.translatable("commands.xaeronav.limits_offer_accept").setStyle(Style.EMPTY
+                .withClickEvent(ChatCoordinateLinks.runCommand(ALLOW_COMMAND))
+                .withHoverEvent(ChatCoordinateLinks.showText(TextCompat.translatable("gui.xaeronav.limits_link.hover")))
+                .withUnderlined(true)
+                .withColor(ChatFormatting.AQUA));
+        Component reason = shortage == null ? TextCompat.translatable("commands.xaeronav.limits_offer")
+                : TextCompat.translatable(shortage.toGoal() ? "commands.xaeronav.blocks_offer"
+                        : "commands.xaeronav.blocks_offer_at_least", shortage.needed(), shortage.usable(),
+                        shortage.needed() - shortage.usable());
+        return TextCompat.empty().append(reason).append(" ")
+                .append(button);
     }
 
     /** 到着表示を出している間か。出し終えたら目的地ごと片付ける。 */
@@ -1517,7 +1713,8 @@ public final class PathfindingState {
             }
         }
         if (ticksSinceRecalc >= XaeroNavConfig.INSTANCE.recalcIntervalTicks()
-                && !result.complete() && nearPathEnd(trackedPosition(mc.player), result)
+                && !result.complete() && !extend.awaitingNextGuide(result)
+                && nearPathEnd(trackedPosition(mc.player), result)
                 && retryTruncatedNow(mc.player)) {
             // 打ち切られた末端に近づいた。ここから先は新しく読み込まれたチャンクを使って伸ばせる
             recalculate("approaching truncated end");
@@ -1979,7 +2176,10 @@ public final class PathfindingState {
         }
         DisplayedPath shown = displayed;
         boolean hasCompleteGroundRoute = shown != null && shown.mode() != PathMode.TO_SURFACE
-                && shown.result().complete() && !shown.result().steps().isEmpty();
+                && shown.result().complete() && !shown.result().steps().isEmpty()
+                // 歩き終えた中間目標までの線は、上限で塞がれた先へ行ける証拠にならない
+                && !(stuckTracker.limitsHeld() && BlockDistance.horizontal(start, endOf(shown.result(), start))
+                        <= XaeroNavConfig.INSTANCE.arrivalRadiusBlocks());
         boolean routeUnmapped = coarseRoutes.unmappedFor(currentGoal);
         stuckTracker.noteOutcome(start, planEnd, currentGoal, hasCompleteGroundRoute, result, routeUnmapped, () -> {
             voxelGuide.noteStalled();
@@ -1993,7 +2193,9 @@ public final class PathfindingState {
         }
         boolean moved = lastStart == null
                 || lastStart.distSqr(start) >= RETRY_MOVE_BLOCKS * RETRY_MOVE_BLOCKS;
-        if (moved || ticksSinceRecalc >= NO_ROUTE_RETRY_TICKS) {
+        // 上限を厳守する設定では、線が消えた人は許可を尋ねられるのを待っている。同じ場所からの確かめに長く空けると、
+        // 探索は0.2秒で終わるのに20秒以上立ち尽くす（実機のエンド）
+        if (moved || ticksSinceRecalc >= NO_ROUTE_RETRY_TICKS || strictLimits() && stuckTracker.confirming()) {
             recalculate("no path, retrying");
         }
     }
@@ -2183,7 +2385,11 @@ public final class PathfindingState {
         }
         GoalGuide goalGuide = goalGuide(level, player, start, currentGoal, renderRadius, climbing);
         boolean navGraphGuided = goalGuide != null && goalGuide.navGraph();
-        awaitingNavGraph = mayAwait && !navGraphGuided && navGraphGuide.latest(currentGoal) == null
+        // 遠ざかる橋も見込んで組み直している間にあるのは、行けないと示した前のガイドだけ。待たずに探すと、予算を使い切って
+        // 十数秒かかるか、逆向きの線が先に出る（実機のエンド）
+        boolean guideToCome = navGraphGuide.latest(currentGoal) == null
+                || bridgesBackwards() && backwardBridgesUntried(level, currentGoal);
+        awaitingNavGraph = mayAwait && !navGraphGuided && guideToCome
                 && !navGraphGuide.failedRecently()
                 && MonotonicTime.millis() - navGraphWaitStartedMillis <= NAV_GRAPH_WAIT_MILLIS;
         if (awaitingNavGraph) {
@@ -2204,16 +2410,25 @@ public final class PathfindingState {
                 ? DetailPlan.toSurface(start, surfaceY)
                 : detailPlan(level, start, currentGoal, renderRadius, boatAvailable, goalGuide, navGraphGuided);
         BlockPos target = plan.target();
-        NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning();
+        NavigationTuning tuning = tuning();
         SearchMargin margin = searchMargin(forced, climbing, start, target, renderRadius,
                 tuning.searchHorizontalMargin());
         SearchBounds bounds = detailBounds(level, start, target, renderRadius, margin, goalGuide, navGraphGuided);
         ChunkView view = TickLaps.measure("chunk capture",
-                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions()));
+                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions())
+                        .withBridgeRuns(bridgeRuns));
         if (!climbing) {
             noteTargetStandability(view, target, plan.mode(), plan.waypointIndex());
         }
 
+        DisplayedPath shown = displayed;
+        if (!climbing && (shown == null || shown.result().steps().isEmpty()) && view.canPlaceBlocks()
+                && cutOffByStrictLimits(level, player, start, currentGoal) && guideBuiltHere(player, currentGoal)
+                && !backwardBridgesUntried(level, currentGoal) && askToExceedLimits(player)) {
+            // 探索は省かずに尋ねるだけにする。省くと、許可しない人に上限の内側で近づける所までの線が出なくなる
+            LOGGER.info("XaeroNav: no way on within the strict limits, asking before the search ends (from={}, goal={})",
+                    start.toShortString(), currentGoal.toShortString());
+        }
         SearchBudget budget = searchBudget(forced, climbing, start, margin, navGraphGuided, tuning.searchLimits());
         PendingEscalations.SearchAttempt attempt = budget.attempt();
         CostToGo prepared = preparedGuide(goalGuide, currentGoal, target);
@@ -2222,7 +2437,8 @@ public final class PathfindingState {
         WindowEdge edge = goalGuide == null ? null : goalGuide.edgeFor(target, currentGoal);
         CompletableFuture<PathResult> future = submitDetailSearch(view, bounds, start, surfaceY, plan, attempt,
                 budget.deepInParallel(), budget.limits(), budget.deepLimits(), tuning.costToGoGuideEnabled(), prepared,
-                edge);
+                edge, displayed == null && goalGuide != null && goalGuide.landing() != null
+                        && target.equals(goalGuide.landing().target()) ? look -> showFirstLook(look, start, currentGoal, plan, myGeneration) : null);
         Recalc recalc = new Recalc(trigger, forced, level, start, currentGoal, plan, attempt, renderRadius,
                 worthKeeping, keepGuide, goalGuide, prepared, view, tuning);
         generationGate.whenStillCurrent(future, myGeneration, TickLaps.timed("receive/recalculate", (result, error) -> {
@@ -2240,6 +2456,34 @@ public final class PathfindingState {
                 publishNavigationView();
             }
         }));
+    }
+
+    /** 線が1本も無い間だけ、探索の答えを待たずに見せる線。ワーカーから呼ばれる。 */
+    private void showFirstLook(PathResult look, BlockPos start, BlockPos currentGoal, DetailPlan plan, long searchGeneration) {
+        onMainThread.accept(() -> {
+            if (generation.get() == searchGeneration && computing
+                    // 途中までの線は、はっきり近づくものだけ。横へ逸れて終わる線は、答えが別の向きだったときに歩き損になる
+                    && (look.complete() || BlockDistance.horizontal(endOf(look, start), currentGoal)
+                            <= BlockDistance.horizontal(start, currentGoal) - FIRST_LOOK_ADVANCE_BLOCKS)
+                    && !leadsBackward(look, currentGoal)) {
+                firstLook = new FirstLook(new DisplayedPath(look, plan.mode(), plan.waypointIndex()), searchGeneration);
+                publishNavigationView();
+            }
+        });
+    }
+
+    /**
+     * 探索の答えが出るまで見せる線。{@link #displayed}に入れないのは、継ぎ足し・合流・詰みの判定がどれも確定した経路を
+     * 前提にしていて、答えではない線の先を解き始めると本来の探索が捨てられるため。
+     */
+    private record FirstLook(DisplayedPath path, long searchGeneration) {
+    }
+
+    private @Nullable DisplayedPath shownPath() {
+        DisplayedPath shown = displayed;
+        FirstLook look = firstLook;
+        return shown == null && look != null && computing && look.searchGeneration() == generation.get()
+                ? look.path() : shown;
     }
 
     /** 1回の詳細探索が向かう先。 */
@@ -2376,7 +2620,7 @@ public final class PathfindingState {
     private CompletableFuture<PathResult> submitDetailSearch(ChunkView view, SearchBounds bounds, BlockPos start,
             int surfaceY, DetailPlan plan, PendingEscalations.SearchAttempt attempt, boolean deepBudgetInParallel,
             SearchLimits limits, SearchLimits deepLimits, boolean costToGoGuideEnabled, @Nullable CostToGo prepared,
-            @Nullable WindowEdge edge) {
+            @Nullable WindowEdge edge, @Nullable Consumer<PathResult> firstLook) {
         // 直前の再確認が不成立と判定したセルは、この探索でも選ばせない。避けないと、引き直した
         // 経路がまた同じセルを通って即座に無効と判断される（{@link RecentFailures}参照）
         List<BlockPos> avoided = recentFailures.avoided();
@@ -2392,7 +2636,8 @@ public final class PathfindingState {
             // 深い予算は別スレッドで同時に走るので、セルのキャッシュを共有させない
             return executor.submitWithDeepFallback(AvoidedCellSource.wrap(view, avoided),
                     AvoidedCellSource.wrap(view.forParallelSearch(), avoided), start, plan.target(),
-                    qualityLimits(limits), deepLimits, costToGoGuideEnabled, plan.goalRadius(), prepared, edge);
+                    qualityLimits(limits), deepLimits, costToGoGuideEnabled, plan.goalRadius(), prepared, edge,
+                    firstLook);
         }
         return executor.submit(AvoidedCellSource.wrap(view, avoided), start, plan.target(), limits,
                 costToGoGuideEnabled, plan.goalRadius(), Carryover.NONE, prepared, edge);
@@ -2448,6 +2693,16 @@ public final class PathfindingState {
         }
         // 後ろへ向かうかは切る前の結果全体で決める。切るのは見せて歩かせる経路だけ
         PathResult committed = committedPart(r, result);
+        if (r.plan().mode() != PathMode.TO_SURFACE
+                && stuckTracker.wandersUnderLimits(r.start(), endOf(result, r.start()), r.currentGoal(), result)) {
+            LOGGER.debug("XaeroNav: withheld a partial path that gets no closer within the limits (end={}, {} steps, {})",
+                    endOf(result, r.start()).toShortString(), result.steps().size(), result.termination());
+            if (r.worthKeeping() == null || displayed != r.worthKeeping()) {
+                displayed = new DisplayedPath(new PathResult(List.of(), result.termination(), result.expandedNodes(),
+                        result.distinctNodes(), result.limitsHeld()), r.plan().mode(), r.plan().waypointIndex());
+            }
+            return;
+        }
         if (keepShownPath(r, committed)) {
             return;
         }
@@ -2465,6 +2720,7 @@ public final class PathfindingState {
         TickLaps.measure("regression check",
                 () -> noteRouteRegression(r.trigger(), r.forced(), r.start(), r.currentGoal(), committed));
         displayed = new DisplayedPath(committed, r.plan().mode(), r.plan().waypointIndex());
+        bridgeRuns.note(committed.steps());
         if (r.goalGuide() != null && r.goalGuide().navGraph()) {
             drawnWithoutNavGraph = false;
         }
@@ -2475,7 +2731,11 @@ public final class PathfindingState {
         BlockPos target = r.plan().target();
         logSearchReach(r.start(), target, result);
         boolean retryTargetInBox = BlockDistance.horizontal(r.start(), target) <= r.renderRadius();
-        escalations.noteResult(result, r.start(), target, r.attempt(), retryTargetInBox);
+        stuckTracker.noteLimits(result);
+        if (r.plan().mode() == PathMode.GOAL) {
+            stuckTracker.noteGoalSearch(r.start(), result);
+        }
+        escalations.noteResult(result, r.start(), target, r.attempt(), retryTargetInBox, stuckTracker.limitsHeld());
         if (escalations.coarseGuidePending() && LOGGER.isDebugEnabled()) {
             // 予約を立てただけの行はdebugに留める。実際に何が起きたかは1秒後の
             // 「粗い経由地チェーンで再挑戦しました」が目標ごと記録している——予算切れが
@@ -2798,7 +3058,13 @@ public final class PathfindingState {
         int index = PathProgress.INSTANCE.indexFor(shown.result());
         RouteReview.Detour detour = RouteReview.detour(field, steps.get(index).pos(), steps, index + 1);
         if (!detour.worthReplanning(REVIEW_MIN_EXTRA_TICKS)) {
-            return false;
+            double wasted = navGraphGuide.latestBridgesBackwards(currentGoal)
+                    ? RouteReview.deadEndTicks(field, steps.get(index).pos(), steps, index + 1) : 0.0;
+            if (wasted < DEAD_END_MIN_TICKS) {
+                return false;
+            }
+            LOGGER.debug("XaeroNav: the route leads to a dead end, replanning ({} extra ticks, end={}, player={})",
+                    Math.round(wasted), steps.get(steps.size() - 1).pos().toShortString(), at.toShortString());
         }
         LOGGER.debug("XaeroNav: rebuilt guide shows a detour, replanning ({} extra ticks, reviewed section {} ticks, player={})",
                 Math.round(detour.extraTicks()), Math.round(detour.walkedTicks()), at.toShortString());
@@ -2824,7 +3090,7 @@ public final class PathfindingState {
             return null;
         }
         boolean navGraphEnabled = XaeroNavConfig.INSTANCE.costToGoGuideEnabled();
-        // 先読み生成で窓が地形で埋まるネザー。窓全体の探索と縁で終える探索はこのときだけ（{@link GoalGuide#netherWindow}）
+        // 先読み生成で窓が地形で埋まるネザー。窓全体の探索はこのときだけ（{@link GoalGuide#netherWindow}）
         boolean prefetched = level.dimension() == Level.NETHER && prefetch.active();
         NavGraphGuide.Far far;
         CostToGo fallback = null;
@@ -2835,8 +3101,12 @@ public final class PathfindingState {
             CostToGo voxel = TickLaps.measure("3D coarse layer start",
                     () -> voxelGuide.forGoal(level, level.dimension(), player.blockPosition(), currentGoal,
                             XaeroNavConfig.INSTANCE.movementOptions().lavaBridgingEnabled()));
+            if (voxel == null && navGraphEnabled) {
+                navGraphGuide.prepareFor(level, player, currentGoal, renderRadius,
+                        movementOptions());
+            }
             if (voxel == null || !navGraphEnabled) {
-                return voxel == null ? null : new GoalGuide(voxel, false, null, false, null);
+                return voxel == null ? null : new GoalGuide(voxel, false, null, false, null, false);
             }
             // 窓の外が幾何下限だとネザーは3D粗層だけより悪い（実測1.257倍）。3D粗層が組み上がってから航法グラフを使う
             fallback = voxel;
@@ -2876,20 +3146,159 @@ public final class PathfindingState {
                 }
             }
         }
+        liftVoidCapWhenCutOff(level, player, from, currentGoal);
+        WindowField known = navGraphGuide.latestFull(currentGoal);
+        if (!bridgesBackwards() && (cutOffByStrictLimits(level, player, from, currentGoal)
+                || known != null && known.overBridgeCap() && strictLimits())) {
+            bridgeBackwards(currentGoal, from);
+        }
         WindowField field = TickLaps.measure("nav graph start",
                 () -> navGraphGuide.forGoal(level, player, currentGoal, renderRadius,
-                        XaeroNavConfig.INSTANCE.movementOptions(), far, windowRides(level, player, renderRadius)));
+                        movementOptions(), far, windowRides(level, player, renderRadius)));
         // 窓の中の目的地が殻に繋がっていない回は使わない。窓全体の値が縁の外の推定だけから来る
         if (field != null && field.reachesGoal()) {
-            Landing landing = level.dimension() == Level.END ? landing(level, field, from) : null;
-            return new GoalGuide(field, true, landing, prefetched, prefetched ? windowEdge(field, currentGoal) : null);
+            Landing landing = level.dimension() == Level.END ? landing(level, field, from, strictLimits(), bridgesBackwards())
+                    : null;
+            WindowEdge edge = windowEdge(field, currentGoal);
+            boolean end = level.dimension() == Level.END;
+            return new GoalGuide(field, true, landing, prefetched, end ? null : edge,
+                    end && strictLimits() && landing == null && edge != null);
         }
-        return fallback == null ? null : new GoalGuide(fallback, false, null, false, null);
+        return fallback == null ? null : new GoalGuide(fallback, false, null, false, null, false);
     }
 
-    /** 目的地が窓の縁の帯より外なら、その帯（{@link #NETHER_EDGE_BAND_BLOCKS}）。内側なら目的地を狙えば足りるので{@code null}。 */
+    /**
+     * 奈落の橋の上限の内側では目的地の側へ渡れないと分かったら、この目的地へはその上限を外す。グラフも探索も
+     * {@link #movementOptions}から同じ条件を受け取る。
+     *
+     * <p>探索は上限の内側を調べ尽くさないと緩めず、島が大きいとその前に予算を使い切る。緩めても、上限の長さで切れたグラフからは
+     * 先の値が出ない。どちらも、架けかけの橋の上で線が出ないまま止まる原因になる（実機のエンド）。
+     *
+     * <p>切れていても緩めた探索だけで渡れることが多く、その方が少し安い（実機のエンドで約5%）。線の残りが少なくなり、同じ所
+     * {@code from}から探し直す（前の探索が進めなかった）ときに外す。
+     */
+    private void liftVoidCapWhenCutOff(Level level, Player player, BlockPos from, BlockPos currentGoal) {
+        if (level.dimension() != Level.END || strictLimits() || voidCapLifted()) {
+            return;
+        }
+        if (!noWayOnWithinLimits(player, from, currentGoal)) {
+            cutOffFrom = null;
+            return;
+        }
+        if (!from.equals(cutOffFrom)) {
+            cutOffFrom = from;
+            return;
+        }
+        LOGGER.debug("XaeroNav: no way on within the void bridge limit, ignoring it for this goal (from={}, player={}, goal={})",
+                from.toShortString(), player.blockPosition().toShortString(), currentGoal.toShortString());
+        voidCapLiftedFor = currentGoal;
+    }
+
+    /** プレイヤーのそばの{@code from}から、今の上限で組んだ窓のどこへも目的地へ向かう道が繋がらないか。 */
+    private boolean noWayOnWithinLimits(Player player, BlockPos from, BlockPos currentGoal) {
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        BlockPos at = player.blockPosition();
+        return full != null && full.seeded() && !full.connects(at.getX(), at.getY(), at.getZ())
+                && BlockDistance.horizontal(at, from) <= EXTEND_DISTANCE_BLOCKS;
+    }
+
+    /**
+     * 窓のガイドが、今の立ち位置を中心に組まれたものか。前の場所で組んだガイドは、その後に積んだ足場の上を知らないので、
+     * 道が繋がらないことを「行けない」と読めない。
+     */
+    private boolean guideBuiltHere(Player player, BlockPos currentGoal) {
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        BlockPos at = player.blockPosition();
+        return full != null && full.centerX() == at.getX() && full.centerZ() == at.getZ();
+    }
+
+    /**
+     * 「上限を厳守する」設定のジ・エンドで、上限の内側では目的地へ行けないと窓が示しているか。窓の中の目的地へどこからも
+     * 入れない窓には値が1つも入らず{@link #noWayOnWithinLimits}では分からないので、別に見る。
+     */
+    private boolean cutOffByStrictLimits(Level level, Player player, BlockPos from, BlockPos currentGoal) {
+        if (level.dimension() != Level.END || !strictLimits()) {
+            return false;
+        }
+        WindowField full = navGraphGuide.latestFull(currentGoal);
+        boolean nothingEntersGoal = full != null && !full.seeded() && !full.reachesGoal()
+                && GoalSpot.shoreChunksLoaded(level, currentGoal.getX(), currentGoal.getZ());
+        return nothingEntersGoal || noWayOnWithinLimits(player, from, currentGoal);
+    }
+
+    /**
+     * 上限を厳守するジ・エンドで、目的地から遠ざかる橋も使う道をまだ確かめていないか。確かめる前に「上限の内側では行けない」と
+     * 尋ねると、横の島へ渡れば行ける所でも上限を外させてしまう。窓のガイドが無い・組めないときは確かめようがない。
+     */
+    private boolean backwardBridgesUntried(Level level, BlockPos currentGoal) {
+        return currentGoal != null && level.dimension() == Level.END && strictLimits()
+                && navGraphGuide.latestFull(currentGoal) != null && !navGraphGuide.failedRecently()
+                && !navGraphGuide.latestBridgesBackwards(currentGoal);
+    }
+
+    private void bridgeBackwards(BlockPos currentGoal, BlockPos from) {
+        if (bridgesBackwards()) {
+            return;
+        }
+        LOGGER.info("XaeroNav: no way on within the limits towards the goal, also looking for bridges away from it (goal={})",
+                currentGoal.toShortString());
+        backwardBridgesFor = currentGoal;
+        navGraphWaitStartedMillis = MonotonicTime.millis();
+        DisplayedPath shown = displayed;
+        askIfBackwardBridgesFailFrom = shown == null || shown.result().steps().isEmpty() ? from : null;
+    }
+
+    /**
+     * 線が無いまま遠ざかる橋を探し始めた目的地へ、それでも行けないとガイドが示したら、探索の結論を待たずに尋ねる。その間に
+     * 途中までの線が出ていると{@link #recalculate}は尋ねず、探索が諦めるまで約30秒かかる（実機のエンド）。
+     */
+    private void askOnceBackwardBridgesFail(Level level, Player player, BlockPos currentGoal) {
+        BlockPos began = askIfBackwardBridgesFailFrom;
+        if (began == null || !bridgesBackwards() || !navGraphGuide.latestBridgesBackwards(currentGoal)) {
+            return;
+        }
+        askIfBackwardBridgesFailFrom = null;
+        // ガイドは組み始めた所の周りまでしか解かない。組む間に歩いて離れた所だけを見ると、道があるのに無いと読む
+        WindowField field = navGraphGuide.latestFull(currentGoal);
+        if (field.reachesGoal() && field.connects(began.getX(), began.getY(), began.getZ())) {
+            return;
+        }
+        if (cutOffByStrictLimits(level, player, searchStart(player), currentGoal) && askToExceedLimits(player)) {
+            LOGGER.info("XaeroNav: no way on within the strict limits even with bridges away from the goal, asking before the search ends (goal={})",
+                    currentGoal.toShortString());
+        }
+    }
+
+    /** 線が無いまま遠ざかる橋を探し始めた所。線があったか、もう判定したなら{@code null}（{@link #askOnceBackwardBridgesFail}）。 */
+    private @Nullable BlockPos askIfBackwardBridgesFailFrom;
+
+    private boolean bridgesBackwards() {
+        BlockPos backwards = backwardBridgesFor;
+        BlockPos currentGoal = goal;
+        return backwards != null && currentGoal != null && backwards.getX() == currentGoal.getX()
+                && backwards.getZ() == currentGoal.getZ() && strictLimits();
+    }
+
+    /** 目的地から遠ざかる奈落の橋も探す目的地。近づく橋だけでは上限の内側で行けないと分かったもの。 */
+    private @Nullable BlockPos backwardBridgesFor;
+
+    private boolean voidCapLifted() {
+        BlockPos lifted = voidCapLiftedFor;
+        BlockPos currentGoal = goal;
+        // 高さは近づいてから決まり直すので、列が同じなら同じ目的地として扱う
+        return lifted != null && currentGoal != null && lifted.getX() == currentGoal.getX()
+                && lifted.getZ() == currentGoal.getZ() && !strictLimits();
+    }
+
+    /** 奈落の橋の上限を外した目的地（{@link #liftVoidCapWhenCutOff}）。 */
+    private @Nullable BlockPos voidCapLiftedFor;
+
+    /** 奈落の橋の上限の内側では先へ渡れないと分かっている間に、最後に探し始めた所（{@link #liftVoidCapWhenCutOff}）。 */
+    private @Nullable BlockPos cutOffFrom;
+
+    /** 目的地が窓の縁の帯より外なら、その帯（{@link #EDGE_BAND_BLOCKS}）。内側なら目的地を狙えば足りるので{@code null}。 */
     private static @Nullable WindowEdge windowEdge(WindowField field, BlockPos goal) {
-        int edge = field.radius() - NETHER_EDGE_BAND_BLOCKS;
+        int edge = field.radius() - EDGE_BAND_BLOCKS;
         int fromCenter = Math.max(Math.abs(goal.getX() - field.centerX()), Math.abs(goal.getZ() - field.centerZ()));
         return fromCenter > edge ? new WindowEdge(field.centerX(), field.centerZ(), edge, field.radius()) : null;
     }
@@ -2955,19 +3364,34 @@ public final class PathfindingState {
      * 橋1本が数千tickかかる島渡りでは陸を少し歩くだけの経路か0手になる（実機で「実到達0ブロック」が続いた）。
      * 窓の中の最適な道はガイドが知っているので、その上の着地点を狙えば橋ごと届く（実機の保存地形12地点すべて、展開265〜58,331ノード）。
      */
-    private static @Nullable Landing landing(Level level, WindowField field, BlockPos from) {
+    private static @Nullable Landing landing(Level level, WindowField field, BlockPos from,
+                                             boolean strictLimits, boolean backwards) {
         BlockPos[] landed = {null};
         BlockPos[] last = {null};
+        BlockPos[] legEnd = {null};
+        int[] visited = {0};
         WindowField.Descent descent = field.descend(from.getX(), from.getY(), from.getZ(), (x, y, z) -> {
             last[0] = new BlockPos(x, y, z);
             if (!level.isEmptyBlock(new BlockPos(x, y - 1, z))) {
                 landed[0] = new BlockPos(x, y, z);
+                if (visited[0] <= BACKWARD_LEG_STEPS) {
+                    legEnd[0] = landed[0];
+                }
             }
+            visited[0]++;
         });
         // 島の縁から先が窓の縁まで奈落だと、床の上の点は始点しか無い。目的地をそのまま狙うと上の理由で橋に届かず、
         // 予算切れの途中の点と縁の往復になる（エンドの保存地形で60区間を超えて止まった）。窓の中で下った最後の点を狙う
-        BlockPos target = landed[0] != null && !landed[0].equals(from) ? landed[0] : last[0];
-        if (descent == null || descent.reachedGoal() || target == null || target.equals(from)) {
+        // 上限を厳守する設定では渡り切れると分かった橋しか狙わない。奈落の途中を狙うと、向こう岸までの残りが上限を超えて
+        // いても架け始め、橋の上で行き止まる
+        boolean foundFloor = landed[0] != null && !landed[0].equals(from);
+        BlockPos target = foundFloor || strictLimits ? landed[0] : last[0];
+        // 遠ざかる橋を使う道は、目的地が窓の中でも何百歩も回り込む。目的地をそのまま狙う探索は途中の島で予算を使い切る
+        boolean roundabout = backwards && visited[0] > BACKWARD_LEG_STEPS;
+        if (roundabout) {
+            target = legEnd[0];
+        }
+        if (descent == null || descent.reachedGoal() && !roundabout || target == null || target.equals(from)) {
             return null;
         }
         double base = field.exact(target.getX(), target.getY(), target.getZ());
@@ -2985,6 +3409,9 @@ public final class PathfindingState {
         });
     }
 
+    /** 遠ざかる橋を使う道で、1回の探索に解かせる歩数。橋の上限（既定96）を渡り切って次の島に立てる長さが要る。 */
+    private static final int BACKWARD_LEG_STEPS = 256;
+
     /** 窓のガイドの上の着地点と、そこを狙う探索のガイド（目的地までの値から着地点の値を引いたもの）。 */
     record Landing(BlockPos target, CostToGo guide) {
     }
@@ -2996,11 +3423,11 @@ public final class PathfindingState {
      * @param netherWindow 先読み生成中のネザー。探索はプレイヤーを中心とする窓全体を見る（{@link #netherWindowBounds}）。
      *                     ガイドの道は始点と目的地を結ぶ帯から大きく外れることがある
      * @param edge         目的地を狙う探索を、窓の縁の帯の床で終えてよい（{@link WindowEdge}）。目的地が帯より内側なら{@code null}。
-     *                     先読み生成の無いネザーでは使わない: 地形を知らない窓のガイドは見積もりが過小で、縁まで解き切ると
-     *                     その過小な出口へ寄る（一点を狙う着地点では、生成なしのbenchで4種中3種が悪化した）
+     *                     ジ・エンドは{@code landing}を狙うので使わない
+     * @param noFloorAhead ジ・エンドで、窓の縁まで下っても次の足場が見つからない（上限を厳守する設定だけ。{@link #landing}）
      */
     record GoalGuide(CostToGo costToGo, boolean navGraph, @Nullable Landing landing, boolean netherWindow,
-                     @Nullable WindowEdge edge) {
+                     @Nullable WindowEdge edge, boolean noFloorAhead) {
 
         /** {@code target}を狙う探索に渡す縁。目的地そのものを狙う探索だけ（中間目標には使わない）。 */
         @Nullable WindowEdge edgeFor(BlockPos target, BlockPos currentGoal) {
@@ -3124,9 +3551,10 @@ public final class PathfindingState {
         if (!LOGGER.isDebugEnabled()) {
             return;
         }
-        LOGGER.debug("XaeroNav: detail search (target {} ({} blocks away), reached {} blocks, {}, expanded {})",
+        LOGGER.debug("XaeroNav: detail search (target {} ({} blocks away), reached {} blocks, {}, expanded {}{})",
                 target.toShortString(), Math.round(BlockDistance.horizontal(start, target)),
-                Math.round(BlockDistance.horizontal(start, end)), result.termination(), result.expandedNodes());
+                Math.round(BlockDistance.horizontal(start, end)), result.termination(), result.expandedNodes(),
+                result.limitsHeld() ? ", held by the limits" : "");
     }
 
     /**

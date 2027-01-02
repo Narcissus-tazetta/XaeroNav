@@ -12,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.astar.PathResult;
 import net.prason.xaeronav.pathfinding.astar.PathResult.Termination;
+import net.prason.xaeronav.pathfinding.astar.MovementType;
+import net.prason.xaeronav.pathfinding.astar.PathRisk;
+import net.prason.xaeronav.pathfinding.astar.PathStep;
 
 /**
  * {@link StuckTracker}の単体テスト。
@@ -62,6 +65,29 @@ class StuckTrackerTest {
     }
 
     @Test
+    void confirmsUntilTheVerdict() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        int searches = 0;
+        while (tracker.confirming()) {
+            tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.EXHAUSTED), false, voxelGuide::noteStalled);
+            searches++;
+            assertTrue(searches <= 5, "同じ場所からの失敗を重ねれば必ず決まる");
+        }
+        assertEquals(PathfindingState.StuckReason.NO_WAY_THROUGH, tracker.reason());
+    }
+
+    @Test
+    void doesNotConfirmNextToTheGoalWhereNoVerdictIsEverReached() {
+        StuckTracker tracker = new StuckTracker();
+        BlockPos beside = new BlockPos(999, 64, 0);
+        tracker.noteOutcome(beside, beside, GOAL, false, incomplete(Termination.EXHAUSTED), false,
+                new NetherVoxelGuide()::noteStalled);
+
+        assertFalse(tracker.confirming());
+    }
+
+    @Test
     void routeUnmappedTakesPriorityOverTerminationReason() {
         StuckTracker tracker = new StuckTracker();
         NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
@@ -94,6 +120,143 @@ class StuckTrackerTest {
         }
         assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason(),
                 "上限が捨てた手を試していないのに「道が無い」と言わない");
+    }
+
+    @Test
+    void limitsFoundOnceInTheStreakAreTheReason() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET).withLimitsHeld(), false,
+                voxelGuide::noteStalled);
+        for (int i = 0; i < 3; i++) {
+            tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false,
+                    voxelGuide::noteStalled);
+        }
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason(),
+                "理由まで突き止められた回があるのに「複雑すぎる」と言った");
+    }
+
+    /** 行き止まりの島の上を歩き回っても、前へ進めていないなら塞いでいるのは同じ上限。 */
+    @Test
+    void limitsStayTheReasonWhileWalkingAroundWithoutProgress() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET).withLimitsHeld(), false,
+                voxelGuide::noteStalled);
+        for (int i = 0; i < 4; i++) {
+            tracker.noteOutcome(FAR_START, FAR_START, GOAL, false, incomplete(Termination.NODE_BUDGET), false,
+                    voxelGuide::noteStalled);
+        }
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
+    /** 継ぎ足しの失敗は詰みに数えないが、そこで分かった理由は残る。 */
+    @Test
+    void limitsFoundWhileExtendingAreTheReasonButDoNotCountAsAFailure() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        for (int i = 0; i < 5; i++) {
+            tracker.noteLimitsHeld(START);
+        }
+        assertFalse(tracker.stranded());
+        for (int i = 0; i < 4; i++) {
+            tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false,
+                    voxelGuide::noteStalled);
+        }
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
+    @Test
+    void provenLimitsAreReportedSooner() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        PathResult held = incomplete(Termination.EXHAUSTED).withLimitsHeld();
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        tracker.noteGoalSearch(START, held);
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        assertNull(tracker.reason(), "1回の失敗では言い切らない");
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
+    /** 途中の着地点が塞がれていても、歩いた先で選ぶ別の着地点へは行けることがある（実機のエンドで、歩き始めに誤って尋ねた）。 */
+    @Test
+    void limitsProvenOnlyForAStopOnTheWayAreNotReportedSooner() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        PathResult held = incomplete(Termination.EXHAUSTED).withLimitsHeld();
+        tracker.noteLimits(held);
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET).withLimitsHeld(), false,
+                voxelGuide::noteStalled);
+        assertNull(tracker.reason());
+    }
+
+    /**
+     * 目的地へは行けないと証明した探索が、再挑戦の途中で失敗に数えられていなくても、同じ場所の次の失敗で伝える。離れた場所の
+     * 証明と、経由地が塞がれていただけの証明では早めない。
+     */
+    @Test
+    void aFailedRetryWhereTheGoalWasProvenBlockedIsEnough() {
+        PathResult held = incomplete(Termination.EXHAUSTED).withLimitsHeld();
+        PathResult retried = incomplete(Termination.NODE_BUDGET);
+        BlockPos elsewhere = START.offset(0, 0, 20);
+
+        StuckTracker sameSpot = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        sameSpot.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        sameSpot.noteLimits(held);
+        sameSpot.noteGoalSearch(START, held);
+        assertNull(sameSpot.reason());
+        sameSpot.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, sameSpot.reason());
+
+        StuckTracker movedAway = new StuckTracker();
+        movedAway.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        movedAway.noteLimits(held);
+        movedAway.noteGoalSearch(START, held);
+        movedAway.noteOutcome(elsewhere, elsewhere, GOAL, false, retried, false, voxelGuide::noteStalled);
+        assertNull(movedAway.reason());
+
+        StuckTracker waypointOnly = new StuckTracker();
+        waypointOnly.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        waypointOnly.noteLimits(held);
+        waypointOnly.noteOutcome(START, START, GOAL, false, retried, false, voxelGuide::noteStalled);
+        assertNull(waypointOnly.reason());
+    }
+
+    /** 予算切れで挙がった理由は確定ではない（実機のエンドで、歩き始めに誤って知らせ、そのあと進めた）。 */
+    @Test
+    void limitsFoundByAnUnfinishedSearchAreNotReportedSooner() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        PathResult held = incomplete(Termination.NODE_BUDGET).withLimitsHeld();
+        for (int i = 0; i < 4; i++) {
+            tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        }
+        assertNull(tracker.reason());
+        tracker.noteOutcome(START, START, GOAL, false, held, false, voxelGuide::noteStalled);
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+    }
+
+    /** 上限で止まった場所を越えたあとの行き止まりまで、上限のせいにしない。 */
+    @Test
+    void progressForgetsThatTheLimitsWereInTheWay() {
+        StuckTracker tracker = new StuckTracker();
+        NetherVoxelGuide voxelGuide = new NetherVoxelGuide();
+        BlockPos closer = new BlockPos(500, 64, 0);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET), false, voxelGuide::noteStalled);
+        tracker.noteOutcome(START, START, GOAL, false, incomplete(Termination.NODE_BUDGET).withLimitsHeld(), false,
+                voxelGuide::noteStalled);
+        for (int i = 0; i < 5; i++) {
+            tracker.noteOutcome(closer, closer, GOAL, false, incomplete(Termination.NODE_BUDGET), false,
+                    voxelGuide::noteStalled);
+        }
+        assertEquals(PathfindingState.StuckReason.SEARCH_TOO_HARD, tracker.reason());
     }
 
     @Test
@@ -191,5 +354,62 @@ class StuckTrackerTest {
         assertFalse(tracker.retryDue(lastStart, new BlockPos(5, 64, 0), false),
                 "動いておらず間隔もまだなら再挑戦しない");
         assertTrue(tracker.retryDue(lastStart, new BlockPos(5, 64, 0), true), "間隔が経てば動いていなくても再挑戦する");
+    }
+
+    private static PathStep walk(BlockPos pos) {
+        return new PathStep(pos, MovementType.TRAVERSE, 4.0, List.of(), List.of(), PathRisk.NONE, null);
+    }
+
+    private static PathResult partialTo(BlockPos end) {
+        return new PathResult(List.of(walk(end)), Termination.NODE_BUDGET, 0, 0);
+    }
+
+    @Test
+    void partialPathsThatGetNoCloserAreWithheldOnceTheLimitsAreKnownToHold() {
+        StuckTracker tracker = new StuckTracker();
+        BlockPos edge = new BlockPos(300, 64, 0);
+        BlockPos inland = new BlockPos(250, 64, 0);
+        tracker.noteOutcome(START, edge, GOAL, false, partialTo(edge), false, () -> { });
+        assertFalse(tracker.wandersUnderLimits(edge, inland, GOAL, partialTo(inland)), "上限が理由と分かるまでは出す");
+
+        tracker.noteLimitsHeld(START);
+        assertTrue(tracker.wandersUnderLimits(edge, inland, GOAL, partialTo(inland)));
+        BlockPos sideways = new BlockPos(298, 64, 40);
+        assertTrue(tracker.wandersUnderLimits(edge, sideways, GOAL, partialTo(sideways)), "縁から横へ逸れるだけの線も出さない");
+        assertFalse(tracker.wandersUnderLimits(inland, edge, GOAL, partialTo(edge)), "塞がれた縁まで戻る線は出す");
+        assertFalse(tracker.wandersUnderLimits(START, inland, GOAL, partialTo(inland)), "離れた人を連れ戻す線は出す");
+        assertFalse(tracker.wandersUnderLimits(edge, inland, GOAL,
+                new PathResult(List.of(walk(inland)), Termination.REACHED_EDGE, 0, 0)));
+
+        BlockPos closer = new BlockPos(400, 64, 0);
+        tracker.noteOutcome(edge, closer, GOAL, false, partialTo(closer), false, () -> { });
+        assertFalse(tracker.wandersUnderLimits(closer, edge, GOAL, partialTo(edge)), "前進したら忘れる");
+    }
+
+    @Test
+    void asksAtOnceAtAnEdgeTheExtensionsAlreadyFoundBlocked() {
+        BlockPos edge = new BlockPos(300, 64, 0);
+        PathResult held = incomplete(Termination.NODE_BUDGET).withLimitsHeld();
+
+        StuckTracker tracker = new StuckTracker();
+        tracker.noteOutcome(START, edge, GOAL, false, partialTo(edge), false, () -> { });
+        tracker.noteLimitsHeld(edge);
+        tracker.noteOutcome(START, START, GOAL, false, held, false, () -> { });
+        assertNull(tracker.reason(), "縁に着く前は、歩いて読み込みが進むのを待つ");
+        tracker.noteOutcome(edge, edge, GOAL, false, held, false, () -> { });
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, tracker.reason());
+
+        // 縁までの線が完走した状態で出ていて、その間に継ぎ足しが塞がれた場合。歩き終えた直後の失敗を前進と取り違えない
+        StuckTracker walked = new StuckTracker();
+        walked.noteOutcome(START, START, GOAL, false, partialTo(START), false, () -> { });
+        walked.noteOutcome(START, edge, GOAL, true, partialTo(edge), false, () -> { });
+        walked.noteLimitsHeld(edge);
+        walked.noteOutcome(edge, edge, GOAL, false, held, false, () -> { });
+        assertEquals(PathfindingState.StuckReason.LIMITS_HELD, walked.reason());
+
+        StuckTracker unprobed = new StuckTracker();
+        unprobed.noteOutcome(START, edge, GOAL, false, partialTo(edge), false, () -> { });
+        unprobed.noteOutcome(edge, edge, GOAL, false, held, false, () -> { });
+        assertNull(unprobed.reason(), "縁からの継ぎ足しで確かめていなければ、1回では決めない");
     }
 }

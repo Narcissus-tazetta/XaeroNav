@@ -92,6 +92,7 @@ public final class FakeCells implements CellSource {
      */
     private final Long2ObjectOpenHashMap<short[]> columns = new Long2ObjectOpenHashMap<>();
     private SearchBounds bounds;
+    private boolean airSections;
     private boolean canPlaceBlocks;
     /** 設定の既定値に合わせてtrue。跳躍を禁じたいテストだけが明示的に切る。 */
     private boolean jumpGapEnabled = true;
@@ -112,6 +113,8 @@ public final class FakeCells implements CellSource {
     /** 設定の既定値に合わせてtrue（＝奈落・致死落差の上は跳ばない）。 */
     private boolean avoidRiskyJumps = true;
     private boolean strictLimits;
+    private boolean backwardVoidBridges;
+    private BridgeRuns bridgeRuns = BridgeRuns.NONE;
     /** 体力満タン(20)相当。実機で最も普通の状態に合わせる。 */
     private int fatalFallBlocks = ActionCosts.SAFE_FALL_BLOCKS + 20;
     private boolean canMlgWaterBucket;
@@ -245,8 +248,18 @@ public final class FakeCells implements CellSource {
         return this;
     }
 
+    public FakeCells backwardVoidBridges(boolean value) {
+        this.backwardVoidBridges = value;
+        return this;
+    }
+
     public FakeCells strictLimits(boolean value) {
         this.strictLimits = value;
+        return this;
+    }
+
+    public FakeCells bridgeRuns(BridgeRuns value) {
+        this.bridgeRuns = value;
         return this;
     }
 
@@ -369,6 +382,29 @@ public final class FakeCells implements CellSource {
     }
 
     @Override
+    public boolean airSection(int x, int y, int z) {
+        if (!airSections) {
+            return false;
+        }
+        for (int cx = x & ~15; cx <= (x | 15); cx++) {
+            for (int cy = y & ~15; cy <= (y | 15); cy++) {
+                for (int cz = z & ~15; cz <= (z | 15); cz++) {
+                    if (cell(cx, cy, cz) != air()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /** 空気だけの区画を申告するか（{@link CellSource#airSection}）。既定は申告しない。 */
+    public FakeCells airSections(boolean value) {
+        this.airSections = value;
+        return this;
+    }
+
+    @Override
     public boolean isInBounds(int x, int y, int z) {
         return bounds.contains(x, y, z);
     }
@@ -460,8 +496,18 @@ public final class FakeCells implements CellSource {
     }
 
     @Override
+    public boolean backwardVoidBridges() {
+        return backwardVoidBridges;
+    }
+
+    @Override
     public boolean strictLimits() {
         return strictLimits;
+    }
+
+    @Override
+    public BridgeRuns bridgeRuns() {
+        return bridgeRuns;
     }
 
     @Override

@@ -1,5 +1,6 @@
 package net.prason.xaeronav.pathfinding.navgraph;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -64,6 +65,18 @@ class RouteReviewTest {
         List<PathStep> detour = path(cells, start, new BlockPos(56, FLOOR_Y + 1, 8), goal);
         RouteReview.Detour review = RouteReview.detour(field(cells, goal), start, detour, 0);
         assertTrue(review.worthReplanning(MIN_EXTRA_TICKS), "遠回りを見逃した: " + review);
+    }
+
+    @Test
+    void measuresTheWalkBackFromADeadEnd() {
+        FakeCells cells = flat();
+        BlockPos start = new BlockPos(32, FLOOR_Y + 1, 32);
+        BlockPos goal = new BlockPos(56, FLOOR_Y + 1, 56);
+        WindowField field = field(cells, goal);
+        List<PathStep> away = path(cells, start, new BlockPos(8, FLOOR_Y + 1, 8));
+        double walked = away.stream().mapToDouble(PathStep::cost).sum();
+        assertEquals(2 * walked, RouteReview.deadEndTicks(field, start, away, 0), walked * 0.1);
+        assertEquals(0.0, RouteReview.deadEndTicks(field, start, path(cells, start, goal), 0), 1.0);
     }
 
     @Test

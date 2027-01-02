@@ -12,6 +12,7 @@ import org.jspecify.annotations.Nullable;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.core.BlockPos;
 import net.prason.xaeronav.pathfinding.cost.ActionCosts;
+import net.prason.xaeronav.pathfinding.world.BridgeRuns;
 import net.prason.xaeronav.pathfinding.world.CellData;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.pathfinding.world.StanceFinder;
@@ -239,6 +240,9 @@ public final class AStarPathfinder {
     /** 連続して架けてよい橋の長さ（ブロック）。0なら無制限。{@link CellSource#maxBridgeRunBlocks()}。 */
     final int maxBridgeRun;
 
+    /** 橋の上では着いたことにしない（{@link #reachedGoal}）。上限を外して届くかを確かめる探索では、橋の残りを気にしなくてよい。 */
+    private final boolean arrivesOnlyOffBridges;
+
     /**
      * 溶岩の上で効く橋の長さの上限（ブロック）。0なら無制限。{@link RunCaps#effectiveLavaBridgeRun()}が
      * {@link #maxBridgeRun}との厳しい方を選んだ後の値なので、ここでは単独で比べてよい。
@@ -351,6 +355,9 @@ public final class AStarPathfinder {
 
     /** 手前の区間から引き継ぐ累積（橋の連続長・設置数）。 */
     private Carryover carried = Carryover.NONE;
+    private final BridgeRuns bridgeRuns;
+    /** 始点までに続いている橋の長さ。 */
+    private int startBridgeRun;
 
     /** 手前の区間から引き継いだ累積（{@link CartMoves}が乗車の続きを読む）。 */
     Carryover carried() {
@@ -518,6 +525,7 @@ public final class AStarPathfinder {
                             CostToGo costToGo, Tolerances tolerances, double placementCostScale) {
         RunCaps caps = tolerances.caps();
         this.placementCostTicks = ActionCosts.PLACE_BLOCK_AIM_TICKS * placementCostScale;
+        this.arrivesOnlyOffBridges = view.strictLimits() && !caps.equals(RunCaps.NONE);
         this.maxBridgeRun = caps.maxBridgeRunBlocks();
         this.maxLavaBridgeRun = caps.effectiveLavaBridgeRun();
         this.maxVoidBridgeRun = caps.effectiveVoidBridgeRun();
@@ -529,6 +537,7 @@ public final class AStarPathfinder {
         // 生成器は同じセルを何度も読み直す（1ノードあたり197〜413回の読みに対し、触れる列は
         // 探索全体で2万本ほど）。ここで包んでおくと、2回目以降がハッシュ表を引かずに済む
         this.view = memo;
+        this.bridgeRuns = memo.bridgeRuns();
         // 落下ダメージの許容量を緩めたら下降の下限も一緒に緩める。許せる落差が伸びるほど
         // 1ブロックあたりの実コストは終端速度へ近づいて安くなるので、元の下限のままでは
         // ヒューリスティックが実コストを上回りうる（＝非許容）
@@ -729,7 +738,8 @@ public final class AStarPathfinder {
         }
         startsByGettingOff = mountMoves != null && !startMounted;
         PathNode startNode = node(start.getX(), start.getY(), start.getZ(), startBoating, startMounted);
-        startNode.bridgeRun = carried.bridgeRun();
+        startBridgeRun = Math.max(carried.bridgeRun(), bridgeRuns.at(startNode.x, startNode.y, startNode.z));
+        startNode.bridgeRun = startBridgeRun;
         // 手前の区間で使うと決まっている枚数を先に計上する。これが無いと、区間ごとに予算が
         // 満額になって合計では手持ちの何倍も置く経路が出る
         startNode.placedTotal = carried.placedBlocks();
@@ -801,6 +811,11 @@ public final class AStarPathfinder {
         if (goalRadius <= 0) {
             return x == goalX && z == goalZ
                     && (node.mounted ? mountMoves.reachesGoalHeight(node.y, goalY) : node.y == goalY);
+        }
+        // 橋の上で半径に入っても、残りを上限の内側で渡り切れるとは限らない。上限を厳守する設定では、そこで終えると
+        // 橋の途中で行き止まる
+        if (arrivesOnlyOffBridges && node.bridgeRun > 0) {
+            return false;
         }
         // 球ではなく「水平の円柱」で見る。中間目標のYはチャンク代表高さや直線補間でしか決まって
         // おらず、水平座標より遥かに当てにならない——同じ半径でYを縛ると、地形なりに数マス
@@ -961,13 +976,14 @@ public final class AStarPathfinder {
 
     /** 探索中の近似状態が取りこぼしても、公開する経路の設置上限を最後に必ず守る。 */
     private boolean trimCapViolations(List<PathStep> steps) {
-        int bridgeRun = carried.bridgeRun();
+        int bridgeRun = startBridgeRun;
         int placed = carried.placedBlocks();
         int bridgeStart = bridgeRun > 0 ? 0 : -1;
         for (int i = 0; i < steps.size(); i++) {
             PathStep step = steps.get(i);
             if (!step.bridging()) {
-                bridgeRun = 0;
+                BlockPos pos = step.pos();
+                bridgeRun = bridgeRuns.at(pos.getX(), pos.getY(), pos.getZ());
                 bridgeStart = -1;
                 continue;
             }
@@ -1211,8 +1227,14 @@ public final class AStarPathfinder {
     /**
      * 掘ってもいない・自分で置いてもいない、元からある立てる床の上か。自分で置いた足場の上で終えると
      * {@link #trimUnfinishedPlacements}がその末尾を落とし、掘った床（経路の上では空気）は立てる床ではない。
+     * 水面（頭が水の外）も含める——海の上の窓では縁の帯に床が1つも無く、予算を使い切るまで終われない。
      */
     private boolean onNaturalFloor(PathNode node) {
+        if (CellData.water(view.cell(node.x, node.y, node.z))
+                && CellData.passableEmpty(view.cell(node.x, node.y + 1, node.z))) {
+            edits.prepare(node);
+            return CellData.water(pathCell(node, node.x, node.y, node.z));
+        }
         long natural = view.cell(node.x, node.y - 1, node.z);
         if (!CellData.standable(natural) || CellData.lava(natural)) {
             return false;
@@ -1498,7 +1520,7 @@ public final class AStarPathfinder {
     }
 
     void relax(PathNode from, int x, int y, int z, double edgeCost, MoveKind kind) {
-        relax(from, x, y, z, edgeCost, kind, 0);
+        relax(from, x, y, z, edgeCost, kind, bridgeRuns.at(x, y, z));
     }
 
     /** ボートに乗った状態のノードへ緩和する。{@link #addBoatEnter}/{@link #addBoatPaddle}専用。 */
@@ -1513,7 +1535,8 @@ public final class AStarPathfinder {
 
     /**
      * {@code bridgeRun}を明示的に渡す版。非0を渡すのは自分で置いた足場の上に着く移動
-     * （{@link #addBridge}・{@link #addPillar}）だけで、それ以外は実在する床に着くので0になる。
+     * （{@link #addBridge}・{@link #addPillar}）と、
+     * 案内が架けた橋の上へ戻る移動（{@link BridgeRuns}）だけで、それ以外は実在する床に着くので0になる。
      */
     void relax(PathNode from, int x, int y, int z, double edgeCost, MoveKind kind, int bridgeRun) {
         relax(from, x, y, z, edgeCost, kind, bridgeRun, false, false);

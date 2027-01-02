@@ -158,6 +158,7 @@ public final class ChunkView implements CellSource {
     private final boolean deepFallPossible;
     private final int minBuildHeight;
     private final int maxBuildHeight;
+    private final BridgeRuns bridgeRuns;
     private final int minSection;
 
     /** {@code null}ならセルを覚えない（{@link #forGraphBuild}）。 */
@@ -180,8 +181,9 @@ public final class ChunkView implements CellSource {
                       int placedBlockBudget, int maxFallDamagePoints, int fatalFallBlocks,
                       boolean canMlgWaterBucket, boolean boatAvailable, boolean ridingBoat,
                       MinecartState minecart, MountState mount, boolean deepFallPossible, double minDescentTicksPerBlock, int minBuildHeight,
-                      int maxBuildHeight, int minSection, boolean cacheCells) {
+                      int maxBuildHeight, int minSection, boolean cacheCells, BridgeRuns bridgeRuns) {
         this.deepFallPossible = deepFallPossible;
+        this.bridgeRuns = bridgeRuns;
         this.chunks = chunks;
         this.totalChunksInBounds = totalChunksInBounds;
         this.bounds = bounds;
@@ -409,16 +411,8 @@ public final class ChunkView implements CellSource {
         boolean deepFallPossible = !waterEvaporates || canMlgWaterBucket;
         double minDescentTicksPerBlock = descentBound(deepFallPossible, maxFallDamagePoints);
 
-        // クリエイティブは置いても減らないので予算を掛けない（0＝無制限）。設定でも切れる。
-        //
-        // 下限が1なのは0が「無制限」を意味するから——予備の設定が手持ちを上回っても、そこで0にすると
-        // 制限が丸ごと外れて逆に緩くなる。1個だけ使える状態に倒しておけば、足りない経路は緩和の
-        // 梯子（予算を外す段）が受ける。canPlaceBlocksの方に予備を織り込まないのも同じ理由で、
-        // 詰むくらいなら予備を使ってよい
         boolean creative = GameCompat.abilities(player).instabuild;
-        int placedBlockBudget = options.blockBudgetEnabled() && !creative
-                ? Math.max(1, placeableBlocks - options.blockBudgetReserve())
-                : 0;
+        int placedBlockBudget = placedBlockBudget(placeableBlocks, creative, options);
         // クリエイティブは持ち物が空でも置ける（インベントリから好きなブロックを取れる）。
         // 手持ちだけを見ていた頃は、ブロックを持たずにジ・エンドへ来ると橋が1本も生成されず、
         // 島渡りの経路が原理的に出なかった——しかも案内には何も出ないので、
@@ -430,7 +424,7 @@ public final class ChunkView implements CellSource {
                 canPlaceBlocks, placedBlockBudget,
                 maxFallDamagePoints, fatalFallBlocks, canMlgWaterBucket, boatAvailable, ridingBoat,
                 minecart(level, player, bounds), mount(player), deepFallPossible, minDescentTicksPerBlock, GameCompat.minBuildHeight(level),
-                GameCompat.maxBuildHeight(level), GameCompat.minSection(level), true);
+                GameCompat.maxBuildHeight(level), GameCompat.minSection(level), true, BridgeRuns.NONE);
     }
 
     /** 箱にかかるチャンクのうち、読み込み済みのもの。 */
@@ -528,6 +522,23 @@ public final class ChunkView implements CellSource {
         return total;
     }
 
+    /** いまの持ち物で、経路全体に置いてよい足場の総数。0なら無制限。 */
+    public static int placedBlockBudget(Player player, MovementOptions options) {
+        return placedBlockBudget(countPlaceableBlocks(player), GameCompat.abilities(player).instabuild, options);
+    }
+
+    private static int placedBlockBudget(int placeableBlocks, boolean creative, MovementOptions options) {
+        // クリエイティブは置いても減らないので予算を掛けない（0＝無制限）。設定でも切れる。
+        //
+        // 下限が1なのは0が「無制限」を意味するから——予備の設定が手持ちを上回っても、そこで0にすると
+        // 制限が丸ごと外れて逆に緩くなる。1個だけ使える状態に倒しておけば、足りない経路は緩和の
+        // 梯子（予算を外す段）が受ける。canPlaceBlocksの方に予備を織り込まないのも同じ理由で、
+        // 詰むくらいなら予備を使ってよい
+        return options.blockBudgetEnabled() && !creative
+                ? Math.max(1, placeableBlocks - options.blockBudgetReserve())
+                : 0;
+    }
+
     /** このビューがチャンクを掴んでいるか（読み込み済みで、範囲の中）。 */
     public boolean chunkLoaded(int chunkX, int chunkZ) {
         return chunks.containsKey(GameCompat.chunkKey(chunkX, chunkZ));
@@ -562,7 +573,7 @@ public final class ChunkView implements CellSource {
         return new ChunkView(chunks, totalChunksInBounds, bounds, copiedHotbar, hotbarEfficiency.clone(),
                 options, canPlaceBlocks, placedBlockBudget, maxFallDamagePoints, fatalFallBlocks,
                 canMlgWaterBucket, boatAvailable, ridingBoat, minecart, mount, deepFallPossible, minDescentTicksPerBlock,
-                minBuildHeight, maxBuildHeight, minSection, true);
+                minBuildHeight, maxBuildHeight, minSection, true, bridgeRuns);
     }
 
     /**
@@ -581,7 +592,21 @@ public final class ChunkView implements CellSource {
         return new ChunkView(chunks, totalChunksInBounds, bounds, copiedHotbar, hotbarEfficiency.clone(),
                 options, canPlaceBlocks, placedBlockBudget, maxFallDamagePoints, fatalFallBlocks,
                 canMlgWaterBucket, boatAvailable, ridingBoat, MinecartState.UNAVAILABLE, MountState.NONE, deepFallPossible,
-                minDescentTicksPerBlock, minBuildHeight, maxBuildHeight, minSection, false);
+                minDescentTicksPerBlock, minBuildHeight, maxBuildHeight, minSection, false, BridgeRuns.NONE);
+    }
+
+    /**
+     * 案内の橋の連続長を引き継ぐビュー。上限を厳守する設定でだけ効かせる——緩めてよい設定で数え続けると、架けた橋の
+     * 途中から引き直すたびに上限内の探索が空振りし、緩めた探索を待つ分だけ線が遅れる。
+     */
+    public ChunkView withBridgeRuns(BridgeRuns runs) {
+        if (!strictLimits()) {
+            return this;
+        }
+        return new ChunkView(chunks, totalChunksInBounds, bounds, hotbar, hotbarEfficiency,
+                options, canPlaceBlocks, placedBlockBudget, maxFallDamagePoints, fatalFallBlocks,
+                canMlgWaterBucket, boatAvailable, ridingBoat, minecart, mount, deepFallPossible, minDescentTicksPerBlock,
+                minBuildHeight, maxBuildHeight, minSection, true, runs.copy());
     }
 
     /**
@@ -595,7 +620,7 @@ public final class ChunkView implements CellSource {
         return new ChunkView(chunks, totalChunksInBounds, bounds, hotbar, hotbarEfficiency,
                 options.withoutDigging(), canPlaceBlocks, placedBlockBudget, maxFallDamagePoints, fatalFallBlocks,
                 canMlgWaterBucket, boatAvailable, ridingBoat, minecart, mount, deepFallPossible, minDescentTicksPerBlock,
-                minBuildHeight, maxBuildHeight, minSection, true);
+                minBuildHeight, maxBuildHeight, minSection, true, bridgeRuns);
     }
 
     /**
@@ -685,8 +710,18 @@ public final class ChunkView implements CellSource {
     }
 
     @Override
+    public boolean backwardVoidBridges() {
+        return options.backwardVoidBridges();
+    }
+
+    @Override
     public boolean strictLimits() {
         return options.strictLimits();
+    }
+
+    @Override
+    public BridgeRuns bridgeRuns() {
+        return bridgeRuns;
     }
 
     @Override
@@ -717,6 +752,27 @@ public final class ChunkView implements CellSource {
     @Override
     public int mountLeaveBehindTicks() {
         return options.mountLeaveBehindTicks();
+    }
+
+    @Override
+    public boolean airSection(int x, int y, int z) {
+        int fromX = x & ~15;
+        int fromY = y & ~15;
+        int fromZ = z & ~15;
+        if (!bounds.contains(fromX, fromY, fromZ) || !bounds.contains(fromX + 15, fromY + 15, fromZ + 15)
+                || fromY < minBuildHeight || fromY + 15 >= maxBuildHeight) {
+            return false;
+        }
+        LevelChunk chunk = chunkAt(x >> 4, z >> 4);
+        if (chunk == null) {
+            return false;
+        }
+        LevelChunkSection section = chunk.getSections()[(y >> 4) - minSection];
+        //? if >=1.18 {
+        return section == null || section.hasOnlyAir();
+        //?} else {
+        /*return section == null || section.isEmpty();
+        *///?}
     }
 
     @Override

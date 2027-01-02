@@ -542,7 +542,7 @@ final class DiagnosticProbe {
     private static CapturedView captureProbeView(Level level, Player player, BlockPos start, BlockPos goal,
                                                   int horizontalMargin, int verticalMargin, int renderRadius) {
         SearchBounds bounds = SearchBounds.around(level, start, goal, horizontalMargin, verticalMargin, renderRadius);
-        ChunkView view = ChunkView.capture(level, player, bounds, XaeroNavConfig.INSTANCE.movementOptions());
+        ChunkView view = ChunkView.capture(level, player, bounds, PathfindingState.INSTANCE.movementOptions());
         return new CapturedView(view, bounds);
     }
 

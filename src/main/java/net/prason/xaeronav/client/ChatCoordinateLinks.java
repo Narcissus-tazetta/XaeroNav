@@ -112,6 +112,11 @@ public final class ChatCoordinateLinks {
             TransitGuide.INSTANCE.accept();
             return true;
         }
+        Player clicker = Minecraft.getInstance().player;
+        if (PathfindingState.ALLOW_COMMAND.equals(command) && clicker != null) {
+            XaeroNavCommands.allowOverLimits(chatSink(clicker));
+            return true;
+        }
         if (command == null || !command.startsWith(COMMAND_PREFIX)) {
             return false;
         }

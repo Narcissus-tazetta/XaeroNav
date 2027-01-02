@@ -65,6 +65,8 @@ public final class XaeroNavCommands {
                                                 IntegerArgumentType.getInteger(ctx, "number"))))))
                 .then(XaeroNavCommands.<S>literal("transit")
                         .executes(ctx -> TransitGuide.INSTANCE.accept() ? 1 : 0))
+                .then(XaeroNavCommands.<S>literal("allow")
+                        .executes(ctx -> allowOverLimits(sink.apply(ctx))))
                 .then(XaeroNavCommands.<S>literal("clear")
                         .executes(ctx -> {
                             PathfindingState.INSTANCE.clear();
@@ -84,6 +86,20 @@ public final class XaeroNavCommands {
                         })
                         .then(XaeroNavCommands.<S>literal("probe")
                                 .executes(ctx -> DiagnosticProbe.run(sink.apply(ctx)))));
+    }
+
+    static int allowOverLimits(NavCommandSink out) {
+        if (PathfindingState.INSTANCE.limitsWaived()) {
+            out.success(TextCompat.translatable("commands.xaeronav.limits_already_allowed"));
+            return 1;
+        }
+        if (!PathfindingState.INSTANCE.allowOverLimits()) {
+            out.failure(TextCompat.translatable("commands.xaeronav.limits_nothing_to_allow"));
+            return 0;
+        }
+        out.success(TextCompat.translatable("commands.xaeronav.limits_allowed",
+                PathfindingState.INSTANCE.legDestination().toShortString()));
+        return 1;
     }
 
     static void reportGoal(NavCommandSink out, @Nullable BlockPos resolved) {

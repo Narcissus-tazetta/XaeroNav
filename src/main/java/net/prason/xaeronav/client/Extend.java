@@ -59,8 +59,20 @@ final class Extend {
     private static final double EXTEND_RETRY_MOVE_BLOCKS = 16.0;
 
     /**
-     * 窓の縁で止まった末端までの残りがこれを切ったら、航法グラフを早めに組み直させる。末端の{@code EXTEND_DISTANCE_BLOCKS}
-     * 手前でプレイヤーからの引き直しが始まるので、それより先に新しい窓を出したい。上乗せの32は、軽量モードの1本の組み直し
+     * 窓の縁で次のガイドを待っているときの{@link #EXTEND_RETRY_MOVE_BLOCKS}。試し直しが早めの組み直し（{@link Host#noteEdgeStarved}）の
+     * 引き金も兼ねるので、組み直しの最短の間隔（8ブロック）に合わせる。
+     */
+    private static final double EDGE_RETRY_MOVE_BLOCKS = 8.0;
+
+    /** {@link #heldBeforeACostlyCrossing}で待つのは、線の残りがこれより長い間だけ（ブロック）。 */
+    private static final double COSTLY_CROSSING_LEAD_BLOCKS = 80.0;
+
+    /** 高くつく渡りとみなす、着地点までのコスト（tick）。橋なら約55ブロック。 */
+    private static final double COSTLY_CROSSING_TICKS = 2_000.0;
+
+    /**
+     * 窓の縁で止まった末端までの残りがこれを切ったら、航法グラフを早めに組み直させる。末端に着くと
+     * プレイヤーからの引き直しになるので、それより先に新しい窓を出したい。上乗せの32は、軽量モードの1本の組み直し
      * （窓128で約2.5秒）の間に走る距離の倍ほど。
      */
     private static final double EDGE_REBUILD_LEAD_BLOCKS = PathfindingState.EXTEND_DISTANCE_BLOCKS + 32;
@@ -108,8 +120,14 @@ final class Extend {
         PathfindingState.@Nullable GoalGuide goalGuide(Level level, Player player, BlockPos from,
                                                        BlockPos currentGoal, int renderRadius);
 
+        /** 目的地から遠ざかる橋も見込んだガイドを頼んだが、まだ出来ていないか。 */
+        boolean awaitingBackwardBridges(Level level, BlockPos currentGoal);
+
         /** この探索の結果を詰みの判定へ反映する（{@code PathfindingState#noteSearchOutcome}への委譲）。 */
         void noteSearchOutcome(BlockPos start, BlockPos planEnd, PathResult result);
+
+        /** 先へ伸ばせない理由が設定の上限だと分かった（{@link StuckTracker#noteLimitsHeld}への委譲）。 */
+        void noteLimitsHeld(BlockPos end);
 
         /** いま出来上がっている航法グラフのガイド。組み直しは始めない。 */
         @Nullable WindowField guide();
@@ -311,8 +329,8 @@ final class Extend {
         }
         BlockPos from = blockedFrom;
         WindowField guide = blockedGuide;
-        if ((from != null && from.distSqr(player.blockPosition())
-                > EXTEND_RETRY_MOVE_BLOCKS * EXTEND_RETRY_MOVE_BLOCKS)
+        double retryMove = guide != null ? EDGE_RETRY_MOVE_BLOCKS : EXTEND_RETRY_MOVE_BLOCKS;
+        if ((from != null && from.distSqr(player.blockPosition()) > retryMove * retryMove)
                 || (guide != null && host.guide() != guide)) {
             blockedAt = null;
             blockedFrom = null;
@@ -320,6 +338,16 @@ final class Extend {
             return false;
         }
         return true;
+    }
+
+    /**
+     * 末端が今のガイドの窓の縁にあり、次のガイドが出れば継ぎ足せるか。この間にプレイヤーから引き直しても、同じガイドで同じ縁まで
+     * 解くだけで、線は伸びずに手前が描き変わる。
+     */
+    boolean awaitingNextGuide(PathResult result) {
+        WindowField guide = blockedGuide;
+        List<PathStep> steps = result.steps();
+        return guide != null && guide == host.guide() && steps.get(steps.size() - 1).pos().equals(blockedAt);
     }
 
     /** 末端からガイドの窓の縁（正方形）までの残り。窓の中心は組んだ時点で決まっていて、今のプレイヤーの位置ではない。 */
@@ -383,7 +411,14 @@ final class Extend {
         PathfindingState.GoalGuide goalGuide = host.goalGuide(level, player, from, currentGoal, renderRadius);
         boolean navGraphGuided = goalGuide != null && goalGuide.navGraph();
         WindowField guideWindow = navGraphGuided ? (WindowField) goalGuide.costToGo() : null;
-        if (heldAtGuideWindow(level, player, from, playerAt, currentGoal, renderRadius, navGraphGuided, guideWindow)) {
+        WindowField shownGuide = host.guide();
+        if (shownGuide != null && host.awaitingBackwardBridges(level, currentGoal)) {
+            // 今のガイドは、この先が行き止まりだと分かったもの。伸ばすと、そこまで橋を架けてから引き返すことになる（実機のエンド）
+            blockExtendUntilNextGuide(from, playerAt, shownGuide);
+            return;
+        }
+        if (heldAtGuideWindow(level, player, from, playerAt, currentGoal, renderRadius, navGraphGuided, guideWindow)
+                || heldBeforeTheVoid(level, player, from, playerAt, currentGoal, renderRadius, goalGuide)) {
             return;
         }
         PathfindingState.DetailTarget detail = PathfindingState.landingOr(goalGuide, currentGoal,
@@ -406,7 +441,11 @@ final class Extend {
             return;
         }
 
-        NavigationTuning tuning = XaeroNavConfig.INSTANCE.navigationTuning();
+        NavigationTuning tuning = host.tuning();
+        if (landing && tuning.movementOptions().strictLimits()
+                && heldBeforeACostlyCrossing(from, target, playerAt, goalGuide.landing(), guideWindow)) {
+            return;
+        }
         SearchBounds bounds = navGraphGuided
                 ? withinWindow(goalGuide.netherWindow() ? PathfindingState.netherWindowBounds(level, playerAt, renderRadius)
                         : PathfindingState.navGraphBounds(level, from, target, playerAt, renderRadius,
@@ -414,7 +453,8 @@ final class Extend {
                 : SearchBounds.around(level, from, target, tuning.searchHorizontalMargin(),
                         PathfindingState.verticalSearchMargin(level, false), renderRadius);
         ChunkView view = TickLaps.measure("chunk capture",
-                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions()));
+                () -> ChunkView.capture(level, player, bounds, tuning.movementOptions())
+                        .withBridgeRuns(host.bridgeRuns()));
         SearchLimits limits = navGraphGuided ? PathfindingState.navGraphLimits(tuning.searchLimits())
                 : tuning.searchLimits();
 
@@ -493,9 +533,17 @@ final class Extend {
                 // まだ未ロードなだけで、表示中の経路はそのまま歩ける。「ここから目的地へ行けるか」
                 // に答えているのはプレイヤーから引き直す側（recalculate）だけ
                 host.noteSearchOutcome(playerAt, PathfindingState.endOf(result, from), result);
+            } else if (result.limitsHeld()) {
+                host.noteLimitsHeld(from);
             }
             if (tail.isEmpty()) {
                 // 1歩も進めなかった。手前の経路はそのまま残し、通常の再計算に委ねる
+                blockExtend(from, playerAt);
+                return;
+            }
+            if (host.wandersUnderLimits(from, PathfindingState.endOf(result, from), result)) {
+                LOGGER.debug("XaeroNav: withheld an extension that gets no closer within the limits (end={}, {} steps, {})",
+                        PathfindingState.endOf(result, from).toShortString(), tail.size(), result.termination());
                 blockExtend(from, playerAt);
                 return;
             }
@@ -582,6 +630,53 @@ final class Extend {
             return true;
         }
         return false;
+    }
+
+    /**
+     * ガイドの窓の中に末端の次の足場が無いので、継ぎ足しを止めておくべきか。止めたなら{@code true}。
+     *
+     * <p>窓の中心は組んだときのプレイヤーの位置なので、末端が縁に近いと、上限の内側で渡れる島でもまだ窓に入っていない。
+     * そのまま目的地を狙うと、渡れない扱いの遠回りを引いてしまう（実機のエンドで、56マス先の島を見落として200マス逸れた）。
+     */
+    private boolean heldBeforeTheVoid(Level level, Player player, BlockPos from, BlockPos playerAt, BlockPos currentGoal,
+                                      int renderRadius, PathfindingState.@Nullable GoalGuide goalGuide) {
+        if (goalGuide == null || !goalGuide.noFloorAhead()) {
+            return false;
+        }
+        WindowField window = (WindowField) goalGuide.costToGo();
+        boolean behind = Math.max(Math.abs(playerAt.getX() - window.centerX()), Math.abs(playerAt.getZ() - window.centerZ()))
+                > EXTEND_RETRY_MOVE_BLOCKS;
+        if (!behind) {
+            // 組み直しても同じ窓になる。歩いて進むのを待つ
+            blockExtend(from, playerAt);
+            return true;
+        }
+        if (BlockDistance.horizontal(playerAt, from) < EDGE_REBUILD_LEAD_BLOCKS) {
+            host.noteEdgeStarved();
+            host.goalGuide(level, player, from, currentGoal, renderRadius);
+        }
+        blockExtendUntilNextGuide(from, playerAt, window);
+        return true;
+    }
+
+    /**
+     * 線がまだ十分残っているうちに、窓の縁の島へ高くつく橋を架けるのを待つべきか。止めたなら{@code true}。
+     *
+     * <p>縁の島から先はまだ見えておらず、残りは直線の推定でしかない。上限を厳守する設定では、その先の渡りが上限で塞がれて
+     * いることがある（実機のエンドで、2マス先が縁の小島へ3000tickの橋を架け、その先で200マス回り道した）。歩けば窓が進み、
+     * 先まで見たうえで選び直せる。
+     */
+    private boolean heldBeforeACostlyCrossing(BlockPos from, BlockPos target, BlockPos playerAt,
+                                              PathfindingState.Landing landing, WindowField guideWindow) {
+        if (BlockDistance.horizontal(playerAt, from) <= COSTLY_CROSSING_LEAD_BLOCKS
+                || windowLead(guideWindow, target) >= PathfindingState.MIN_DETAIL_REACH_BLOCKS
+                || landing.guide().estimate(from.getX(), from.getY(), from.getZ()) < COSTLY_CROSSING_TICKS) {
+            return false;
+        }
+        LOGGER.debug("XaeroNav: holding a costly crossing to the nav graph window edge (end={}, landing={}, player={})",
+                from.toShortString(), target.toShortString(), playerAt.toShortString());
+        blockExtendUntilNextGuide(from, playerAt, guideWindow);
+        return true;
     }
 
     /**

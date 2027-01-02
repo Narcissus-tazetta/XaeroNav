@@ -94,6 +94,33 @@ class WindowFieldTest {
     }
 
     @Test
+    void rereadingAChunkPicksUpATunnelDugAfterTheGraphWasBuilt() {
+        FakeCells cells = world(true);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        NavGraph graph = built(cells, goal, 32, 32, 40);
+        LoadedArea everything = LoadedArea.square(32, 32, 1 << 20);
+        graph.invalidateIfChanged(cells, 2, 3);
+        assertEquals(0, graph.missingSections(32, 32, 40, everything).length);
+
+        // 隙間まで回り込まずに、壁をまっすぐ掘り抜いた
+        cells.set(32, FLOOR_Y + 1, 50, FakeCells.AIR);
+        cells.set(32, FLOOR_Y + 2, 50, FakeCells.AIR);
+        graph.invalidateIfChanged(cells, 2, 3);
+        long[] keys = graph.missingSections(32, 32, 40, everything);
+        assertTrue(graph.build(cells, keys, 0, keys.length, everything, () -> false));
+        WindowField reread = graph.field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        WindowField fresh = built(cells, goal, 32, 32, 40).field(32, 32, 40, FarField.UNKNOWN, () -> false);
+        assertNotNull(reread);
+        assertNotNull(fresh);
+        for (int x = 0; x < 64; x += 3) {
+            for (int z = 0; z < 64; z += 3) {
+                assertEquals(fresh.estimate(x, FLOOR_Y + 1, z), reread.estimate(x, FLOOR_Y + 1, z), 1e-9,
+                        "(" + x + ", " + z + ")");
+            }
+        }
+    }
+
+    @Test
     void keepingCrossSectionEdgesGivesTheSameValues() {
         FakeCells cells = world(true);
         BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
@@ -143,6 +170,8 @@ class WindowFieldTest {
         assertEquals(atOnce.sectionsBuilt(), ahead.sectionsBuilt() + rest.sectionsBuilt());
         double optimal = optimalCost(cells, player, goal);
         assertEquals(optimal, ahead.field().estimate(player.getX(), player.getY(), player.getZ()), optimal * 0.01);
+        assertEquals(atOnce.field().exact(player.getX(), player.getY(), player.getZ()),
+                ahead.field().exact(player.getX(), player.getY(), player.getZ()), 0.0);
         for (int x = 0; x < 64; x += 3) {
             for (int z = 0; z < 64; z += 3) {
                 assertEquals(atOnce.field().estimate(x, FLOOR_Y + 1, z), rest.field().estimate(x, FLOOR_Y + 1, z), 0.0,
@@ -152,13 +181,65 @@ class WindowFieldTest {
     }
 
     @Test
+    void sectionsLeftForLaterHaveNoValueForTheSearch() {
+        FakeCells cells = world(true);
+        BlockPos player = new BlockPos(10, FLOOR_Y + 1, 50);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        LoadedArea loaded = LoadedArea.square(32, 32, 160);
+        NavGraph.Refreshed ahead = new NavGraph(goal, 48, 96).refreshAhead(() -> cells, 32, 32, 160, loaded,
+                FarField.straightLineTo(goal, 10.0), WindowRides.NONE, player, null, 1, () -> false);
+        assertNotNull(ahead);
+        // 目的地の反対側の、窓の中だが後回しにした所。外の推定を渡すと、窓の中の値より安く見える穴になる
+        assertTrue(Double.isNaN(ahead.field().searchEstimate(-100, FLOOR_Y + 1, 32)));
+        assertTrue(Double.isFinite(ahead.field().searchEstimate(-300, FLOOR_Y + 1, 32)), "窓の外は外の推定のまま");
+    }
+
+    @Test
+    void aBetterEstimateArrivingWhileBuildingNarrowsWhatIsLeft() {
+        FakeCells cells = world(true);
+        BlockPos player = new BlockPos(10, FLOOR_Y + 1, 50);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        int radius = 160;
+        LoadedArea loaded = LoadedArea.square(32, 32, radius);
+        FarField late = FarField.straightLineTo(goal, 4.0);
+        NavGraph.Refreshed known = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY()).refreshAhead(
+                () -> cells, 32, 32, radius, loaded, late, WindowRides.NONE, player, null, 1, () -> false);
+        assertNotNull(known);
+
+        int[] polls = {0};
+        NavGraph graph = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY());
+        NavGraph.Refreshed switched = graph.refreshAhead(() -> cells, 32, 32, radius, loaded,
+                new NavGraph.OutsideSource() {
+                    private FarField shown = FarField.UNKNOWN;
+
+                    @Override
+                    public FarField get() {
+                        shown = polls[0] > 2 ? late : FarField.UNKNOWN;
+                        return shown;
+                    }
+
+                    @Override
+                    public boolean replaced() {
+                        return ++polls[0] > 2 && shown != late;
+                    }
+                }, WindowRides.NONE, player, null, 1, () -> false);
+        assertNotNull(switched);
+
+        int everything = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY())
+                .missingSections(32, 32, radius, loaded).length;
+        assertTrue(switched.sectionsBuilt() < everything, switched.sectionsBuilt() + " / " + everything);
+        assertEquals(known.field().estimate(player.getX(), player.getY(), player.getZ()),
+                switched.field().estimate(player.getX(), player.getY(), player.getZ()), 1e-9);
+    }
+
+    @Test
     void retargetingToAnotherColumnMatchesAFreshGraph() {
         // 目的地が決まる前に組んだグラフと、前の目的地のグラフを、次の目的地へ引き継ぐ
         FakeCells cells = world(true);
         BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
         NavGraph prepared = new NavGraph(new BlockPos(10, FLOOR_Y + 1, 50), cells.bounds().minY(), cells.bounds().maxY());
         LoadedArea everything = LoadedArea.square(32, 32, 1 << 20);
-        assertTrue(prepared.prepare(() -> cells, 32, 32, 40, everything, null, 1, () -> false) > 0);
+        assertTrue(prepared.prepare(() -> cells, 32, 32, 40, everything, null, null, 1, () -> false) > 0);
         assertFalse(prepared.dependsOnGoal());
         // 前の目的地のガイドを作った後でも、組み立て用の配列に残ったものが混ざらない
         prepared.keepCrossEdges(true);
@@ -387,6 +468,84 @@ class WindowFieldTest {
     }
 
     @Test
+    void aVoidWiderThanTheLimitConnectsOnlyWithoutTheLimit() {
+        SearchBounds bounds = new SearchBounds(0, 40, 0, 159, 96, 31);
+        BlockPos start = new BlockPos(4, FLOOR_Y + 1, 16);
+        BlockPos goal = new BlockPos(152, FLOOR_Y + 1, 16);
+        for (int cap : new int[]{96, 0}) {
+            FakeCells cells = FakeCells.empty(bounds).canPlaceBlocks(true).maxVoidBridgeRunBlocks(cap);
+            for (int x = 0; x < 160; x++) {
+                if (x >= 16 && x < 136) {
+                    continue;
+                }
+                for (int z = 0; z < 32; z++) {
+                    for (int y = FLOOR_Y - 4; y <= FLOOR_Y; y++) {
+                        cells.set(x, y, z, FakeCells.STONE);
+                    }
+                }
+            }
+            WindowField field = built(cells, goal, 80, 16, 80).field(80, 16, 80, FarField.UNKNOWN, () -> false);
+            assertNotNull(field);
+            assertTrue(field.seeded());
+            assertEquals(cap == 0, field.connects(start.getX(), start.getY(), start.getZ()), "cap=" + cap);
+        }
+    }
+
+    @Test
+    void strictLimitsReachOverBridgesAwayFromTheGoal() {
+        // 岸から岸まで120ブロックで、まっすぐな橋は上限96を超える。横の小島の岸から届くセルを継ぐと繋がって見えるが、
+        // その小島へは目的地から遠ざかる橋でしか渡れない
+        FakeCells cells = FakeCells.empty(new SearchBounds(0, 48, 0, 159, 80, 31)).canPlaceBlocks(true)
+                .maxVoidBridgeRunBlocks(96).strictLimits(true);
+        for (int x = 0; x < 160; x++) {
+            for (int z = 0; z < 32; z++) {
+                boolean shore = (x < 16 || x >= 136) && z >= 14;
+                boolean islet = x >= 60 && x < 64 && z >= 2 && z < 5;
+                for (int y = FLOOR_Y - 4; (shore || islet) && y <= FLOOR_Y; y++) {
+                    cells.set(x, y, z, FakeCells.STONE);
+                }
+            }
+        }
+        BlockPos start = new BlockPos(12, FLOOR_Y + 1, 16);
+        BlockPos goal = new BlockPos(145, FLOOR_Y + 1, 20);
+        assertTrue(anchored(cells, start, goal).overBridgeCap(), "上限を超える橋に気付いていない");
+
+        cells.backwardVoidBridges(true);
+        WindowField field = anchored(cells, start, goal);
+        assertFalse(field.overBridgeCap());
+        int[] run = {0, 0};
+        long air = cells.cell(30, FLOOR_Y, 16);
+        WindowField.Descent descent = field.descend(start.getX(), start.getY(), start.getZ(), (x, y, z) -> {
+            run[0] = cells.cell(x, y - 1, z) == air ? run[0] + 1 : 0;
+            run[1] = Math.max(run[1], run[0]);
+        });
+        assertNotNull(descent);
+        assertTrue(descent.reachedGoal());
+        assertTrue(run[1] <= 96, "上限96の所に" + run[1] + "ブロック続く橋");
+        double optimal = optimalCost(cells, start, goal);
+        assertEquals(optimal, field.exact(start.getX(), start.getY(), start.getZ()), optimal * 0.01);
+
+        // どの向きの橋も見込んだグラフは、反対側の目的地へもそのまま引き継げる
+        NavGraph graph = new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY());
+        anchored(graph, cells, start);
+        assertFalse(graph.dependsOnGoal());
+        graph.retarget(start);
+        assertEquals(anchored(cells, goal, start).exact(goal.getX(), goal.getY(), goal.getZ()),
+                anchored(graph, cells, goal).exact(goal.getX(), goal.getY(), goal.getZ()));
+    }
+
+    private static WindowField anchored(FakeCells cells, BlockPos start, BlockPos goal) {
+        return anchored(new NavGraph(goal, cells.bounds().minY(), cells.bounds().maxY()), cells, start);
+    }
+
+    private static WindowField anchored(NavGraph graph, FakeCells cells, BlockPos start) {
+        NavGraph.Refreshed refreshed = graph.refresh(() -> cells, 80, 16, 80, LoadedArea.square(80, 16, 1 << 20),
+                FarField.UNKNOWN, WindowRides.NONE, start, null, 1, () -> false);
+        assertNotNull(refreshed);
+        return refreshed.field();
+    }
+
+    @Test
     void bridgesALavaSeaWiderThanTheShell() {
         // ネザーの溶岩の海を挟んだ島。間の溶岩（20ブロック）は殻の水平幅の2倍より広く、橋の上限（30）より狭い
         FakeCells cells = FakeCells.empty(new SearchBounds(0, 40, 0, 63, 96, 31)).canPlaceBlocks(true)
@@ -413,6 +572,99 @@ class WindowFieldTest {
                 "溶岩の海の向こうの島が目的地へ繋がっていない");
         double optimal = optimalCost(cells, start, goal);
         assertEquals(optimal, field.exact(start.getX(), start.getY(), start.getZ()), optimal * 0.02);
+    }
+
+    /** 奈落に浮く2つの島。床は区画のいちばん下にあり、すぐ下の区画は空気だけ。 */
+    private static FakeCells islands() {
+        FakeCells cells = FakeCells.empty(new SearchBounds(0, 0, 0, 79, 127, 47)).canPlaceBlocks(true)
+                .maxVoidBridgeRunBlocks(96);
+        for (int x = 0; x < 80; x++) {
+            for (int z = 0; z < 48; z++) {
+                if (x < 20 || x >= 50) {
+                    for (int y = 32; y <= 32 + x % 3; y++) {
+                        cells.set(x, y, z, FakeCells.STONE);
+                    }
+                }
+                if (x >= 8 && x < 30 && z > 20) {
+                    cells.set(x, 79, z, FakeCells.STONE);
+                }
+                if (x >= 60 && z < 10) {
+                    cells.set(x, 96, z, FakeCells.LAVA);
+                }
+            }
+        }
+        return cells;
+    }
+
+    @Test
+    void skippingEmptySectionsReadsTheSameColumns() {
+        BlockPos goal = new BlockPos(72, 33, 24);
+        WindowField read = built(islands(), goal, 40, 24, 48).field(40, 24, 48, FarField.UNKNOWN, () -> false);
+        WindowField skipped = built(islands().airSections(true), goal, 40, 24, 48).field(40, 24, 48, FarField.UNKNOWN,
+                () -> false);
+        assertNotNull(read);
+        assertNotNull(skipped);
+        int nodes = 0;
+        for (int x = 0; x < 80; x++) {
+            for (int y = 0; y < 128; y++) {
+                for (int z = 0; z < 48; z++) {
+                    double value = read.exact(x, y, z);
+                    assertEquals(value, skipped.exact(x, y, z), 0.0, "(" + x + ", " + y + ", " + z + ")");
+                    nodes += Double.isNaN(value) ? 0 : 1;
+                }
+            }
+        }
+        assertTrue(nodes > 1000, "比べたノードが少なすぎる: " + nodes);
+    }
+
+    @Test
+    void valuesOffTheGraphExtendFromTheNearestNodeAcrossSections() {
+        BlockPos goal = new BlockPos(72, 33, 24);
+        WindowField field = built(islands(), goal, 40, 24, 48).field(40, 24, 48, FarField.UNKNOWN, () -> false);
+        assertNotNull(field);
+        int compared = 0;
+        for (int x = 4; x < 76; x++) {
+            for (int y = 24; y < 40; y++) {
+                for (int z = 12; z < 20; z++) {
+                    if (!Double.isNaN(field.exact(x, y, z))) {
+                        continue;
+                    }
+                    double nearest = Double.POSITIVE_INFINITY;
+                    for (int nx = x - 3; nx <= x + 3; nx++) {
+                        for (int ny = y - 3; ny <= y + 3; ny++) {
+                            for (int nz = z - 3; nz <= z + 3; nz++) {
+                                double value = field.exact(nx, ny, nz);
+                                if (!Double.isNaN(value)) {
+                                    nearest = Math.min(nearest, value + Heuristic.estimate(x, y, z, nx, ny, nz));
+                                }
+                            }
+                        }
+                    }
+                    if (Double.isFinite(nearest)) {
+                        assertEquals(nearest, field.estimate(x, y, z), 0.0, "(" + x + ", " + y + ", " + z + ")");
+                        compared++;
+                    }
+                }
+            }
+        }
+        assertTrue(compared > 1000, "比べた点が少なすぎる: " + compared);
+    }
+
+    @Test
+    void buildingAheadSkipsDetoursWithAForwardOnlyEstimate() {
+        FakeCells cells = world(true);
+        BlockPos player = new BlockPos(10, FLOOR_Y + 1, 50);
+        BlockPos goal = new BlockPos(54, FLOOR_Y + 1, 50);
+        LoadedArea loaded = LoadedArea.square(32, 32, 160);
+        FarField far = FarField.forwardOf(FarField.straightLineTo(goal, 10.0), player.getX(), player.getY(), player.getZ());
+        NavGraph graph = new NavGraph(goal, 48, 96);
+        int everything = graph.missingSections(32, 32, 160, loaded).length;
+        NavGraph.Refreshed ahead = graph.refreshAhead(() -> cells, 32, 32, 160, loaded, far, WindowRides.NONE, player,
+                null, 1, () -> false);
+        assertNotNull(ahead);
+        assertTrue(ahead.sectionsBuilt() < everything, ahead.sectionsBuilt() + " / " + everything);
+        double optimal = optimalCost(cells, player, goal);
+        assertEquals(optimal, ahead.field().estimate(player.getX(), player.getY(), player.getZ()), optimal * 0.01);
     }
 
     @Test

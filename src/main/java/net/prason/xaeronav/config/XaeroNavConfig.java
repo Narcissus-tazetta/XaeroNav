@@ -547,10 +547,15 @@ public final class XaeroNavConfig {
      * 探索を投げる箇所が増えるたびに同じ並びを写すことになる。
      */
     public MovementOptions movementOptions() {
+        return movementOptions(strictLimits());
+    }
+
+    /** {@code strictLimits}だけを設定と別に決める版（目的地ごとの許可）。 */
+    public MovementOptions movementOptions(boolean strictLimits) {
         return new MovementOptions(diggingEnabled(), bridgingEnabled(), jumpGapEnabled(), lavaBridgingEnabled(),
                 maxBridgeRunBlocks(), maxLavaBridgeRunBlocks(), maxVoidBridgeRunBlocks(), maxSubmergedTicks(),
                 fallDamageToleranceEnabled(), avoidRiskyJumps(), blockBudgetEnabled(), blockBudgetReserve(),
-                strictLimits(), mountLeaveBehindTicks.get());
+                strictLimits, false, mountLeaveBehindTicks.get());
     }
 
     public boolean blockBudgetEnabled() {
@@ -635,7 +640,12 @@ public final class XaeroNavConfig {
      * 同じ理由（呼び出し箇所を増やすたびに同じ並びを写すことになる）でまとめている。
      */
     public NavigationTuning navigationTuning() {
-        return new NavigationTuning(searchHorizontalMargin(), movementOptions(), searchLimits(),
+        return navigationTuning(strictLimits());
+    }
+
+    /** {@link #movementOptions(boolean)}と同じ理由の版。 */
+    public NavigationTuning navigationTuning(boolean strictLimits) {
+        return new NavigationTuning(searchHorizontalMargin(), movementOptions(strictLimits), searchLimits(),
                 costToGoGuideEnabled());
     }
 

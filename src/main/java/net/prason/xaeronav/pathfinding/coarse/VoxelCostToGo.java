@@ -1,6 +1,6 @@
 package net.prason.xaeronav.pathfinding.coarse;
 
-import it.unimi.dsi.fastutil.doubles.DoubleHeapIndirectPriorityQueue;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.Arrays;
 import java.util.function.BooleanSupplier;
 
@@ -93,6 +93,9 @@ public final class VoxelCostToGo implements CostToGo {
 
     private static final int ANCHOR_HORIZONTAL_BLOCKS = 16;
 
+    /** 1つのセルの隣（面・辺・角）の数。 */
+    private static final int NEIGHBORS = 26;
+
     private final VoxelTerrain terrain;
     private final double[] cost;
     private final double slack;
@@ -120,65 +123,100 @@ public final class VoxelCostToGo implements CostToGo {
             return null;
         }
         terrain.connectFloors();
+        int nx = terrain.nx();
+        int ny = terrain.ny();
+        int nz = terrain.nz();
+        int[] stepI = new int[NEIGHBORS];
+        int[] stepJ = new int[NEIGHBORS];
+        int[] stepK = new int[NEIGHBORS];
+        int[] walkBack = new int[NEIGHBORS];
+        double[] blocks = new double[NEIGHBORS];
+        int directions = 0;
+        for (int di = -1; di <= 1; di++) {
+            for (int dj = -1; dj <= 1; dj++) {
+                for (int dk = -1; dk <= 1; dk++) {
+                    if (di == 0 && dj == 0 && dk == 0) {
+                        continue;
+                    }
+                    stepI[directions] = di;
+                    stepJ[directions] = dj;
+                    stepK[directions] = dk;
+                    walkBack[directions] = VoxelTerrain.directionBit(-di, -dj, -dk);
+                    blocks[directions] = terrain.cellBlocks() * Math.sqrt(di * di + dj * dj + dk * dk);
+                    directions++;
+                }
+            }
+        }
+        double openRate = rate(VoxelTerrain.OPEN, terrain.lavaPassable());
+        double lavaRate = rate(VoxelTerrain.LAVA, terrain.lavaPassable());
+        double floorRate = rate(VoxelTerrain.STANDABLE, terrain.lavaPassable());
+        double unknownRate = ActionCosts.SPRINT_ONE_BLOCK * UNKNOWN_PENALTY;
+        // 値段の順のバケツ。幅をいちばん短い辺より狭く取れば、取り出したバケツの中の値はもう下がらない
+        double width = terrain.cellBlocks() * Math.min(Math.min(openRate, lavaRate), Math.min(floorRate, unknownRate))
+                * 0.999;
+        double longest = terrain.cellBlocks() * Math.sqrt(3.0)
+                * Math.max(Math.max(openRate, lavaRate), Math.max(floorRate, unknownRate));
+        IntArrayList[] buckets = new IntArrayList[(int) (longest / width) + 2];
+        for (int b = 0; b < buckets.length; b++) {
+            buckets[b] = new IntArrayList();
+        }
         double[] cost = new double[terrain.cellCount()];
         Arrays.fill(cost, Double.POSITIVE_INFINITY);
         cost[goalIndex] = 0.0;
         boolean[] closed = new boolean[cost.length];
-        // cost[]を鍵に直接並べる。値を下げたら必ずchangedで並べ直す（黙って書き換えるとヒープの順序が壊れる）
-        DoubleHeapIndirectPriorityQueue open = new DoubleHeapIndirectPriorityQueue(cost, 1024);
-        open.enqueue(goalIndex);
-        int nx = terrain.nx();
-        int ny = terrain.ny();
-        int nz = terrain.nz();
+        buckets[0].add(goalIndex);
+        int queued = 1;
         int reached = 0;
-        boolean lavaPassable = terrain.lavaPassable();
-        while (!open.isEmpty()) {
+        for (int at = 0; queued > 0; at = (at + 1) % buckets.length) {
             if (cancelled.getAsBoolean()) {
                 return null;
             }
-            int current = open.dequeue();
-            closed[current] = true;
-            reached++;
-            int i = terrain.cellX(current);
-            int j = terrain.cellY(current);
-            int k = terrain.cellZ(current);
-            for (int di = -1; di <= 1; di++) {
-                for (int dj = -1; dj <= 1; dj++) {
-                    for (int dk = -1; dk <= 1; dk++) {
-                        if (di == 0 && dj == 0 && dk == 0) {
-                            continue;
-                        }
-                        int ni = i + di;
-                        int nj = j + dj;
-                        int nk = k + dk;
-                        if (ni < 0 || ni >= nx || nj < 0 || nj >= ny || nk < 0 || nk >= nz) {
-                            continue;
-                        }
-                        int neighbor = terrain.index(ni, nj, nk);
-                        if (closed[neighbor]) {
-                            continue;
-                        }
-                        double blocks = terrain.cellBlocks() * Math.sqrt(di * di + dj * dj + dk * dk);
-                        byte kind = terrain.kindAt(neighbor);
+            IntArrayList bucket = buckets[at];
+            for (int n = 0; n < bucket.size(); n++) {
+                int current = bucket.getInt(n);
+                // 値が下がるたびに積み直すので、古い方が後ろのバケツに残っている
+                if (closed[current]) {
+                    continue;
+                }
+                closed[current] = true;
+                reached++;
+                int i = terrain.cellX(current);
+                int j = terrain.cellY(current);
+                int k = terrain.cellZ(current);
+                double base = cost[current];
+                boolean onFloor = terrain.kindAt(current) == VoxelTerrain.STANDABLE;
+                for (int d = 0; d < NEIGHBORS; d++) {
+                    int ni = i + stepI[d];
+                    int nj = j + stepJ[d];
+                    int nk = k + stepK[d];
+                    if (ni < 0 || ni >= nx || nj < 0 || nj >= ny || nk < 0 || nk >= nz) {
+                        continue;
+                    }
+                    int neighbor = terrain.index(ni, nj, nk);
+                    if (closed[neighbor]) {
+                        continue;
+                    }
+                    byte kind = terrain.kindAt(neighbor);
+                    double rate;
+                    if (kind == VoxelTerrain.STANDABLE) {
                         // 地図の床ではつながらない隣の床セルへは、橋・柱・掘削のどれかが要る。値段は床の無いセルと同じにする
                         // （VoxelTerrain#connectFloors）
-                        boolean cut = kind == VoxelTerrain.STANDABLE
-                                && terrain.kindAt(current) == VoxelTerrain.STANDABLE
-                                && !terrain.walkable(neighbor, current);
-                        double rate = kind == VoxelTerrain.OPEN && terrain.unknownAt(neighbor)
-                                ? ActionCosts.SPRINT_ONE_BLOCK * UNKNOWN_PENALTY : rate(cut ? VoxelTerrain.OPEN : kind, lavaPassable);
-                        double next = cost[current] + blocks * rate;
-                        if (next < cost[neighbor]) {
-                            cost[neighbor] = next;
-                            if (open.contains(neighbor)) {
-                                open.changed(neighbor);
-                            } else {
-                                open.enqueue(neighbor);
-                            }
-                        }
+                        rate = onFloor && !terrain.walkable(neighbor, walkBack[d]) ? openRate : floorRate;
+                    } else if (kind == VoxelTerrain.LAVA) {
+                        rate = lavaRate;
+                    } else {
+                        rate = terrain.unknownAt(neighbor) ? unknownRate : openRate;
+                    }
+                    double next = base + blocks[d] * rate;
+                    if (next < cost[neighbor]) {
+                        cost[neighbor] = next;
+                        buckets[(int) ((long) (next / width) % buckets.length)].add(neighbor);
+                        queued++;
                     }
                 }
             }
+            queued -= bucket.size();
+            bucket.clear();
         }
         return new VoxelCostToGo(terrain, cost, reached);
     }

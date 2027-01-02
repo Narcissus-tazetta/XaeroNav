@@ -80,6 +80,30 @@ class BlockThriftTest {
         assertEquals(0, placements(result), "節約したのに橋が残っている");
     }
 
+    /** 節約して選んだ経路にも橋が残るとき、その値段は割り増す前のもの。到着予想や見直しが同じ値段を読む。 */
+    @Test
+    void reportsTheRemainingBridgeAtItsRealPrice() throws Exception {
+        PathResult thrifty = solve(withUnavoidableGap(ledgeWithGap(30)).placedBlockBudget(10));
+        PathResult unlimited = solve(withUnavoidableGap(ledgeWithGap(30)));
+
+        assertEquals(GAP, placements(thrifty), "避けられる裂け目だけを回り込むはず");
+        assertEquals(2 * GAP, placements(unlimited));
+        assertEquals(dearestBridge(unlimited), dearestBridge(thrifty), 1e-6);
+    }
+
+    private static FakeCells withUnavoidableGap(FakeCells cells) {
+        for (int x = 30; x < 30 + GAP; x++) {
+            for (int z = 0; z <= 52; z++) {
+                cells.set(x, 64, z, FakeCells.AIR);
+            }
+        }
+        return cells;
+    }
+
+    private static double dearestBridge(PathResult result) {
+        return result.steps().stream().filter(PathStep::bridging).mapToDouble(PathStep::cost).max().orElseThrow();
+    }
+
     /**
      * <b>対照1。</b>同じ地形・同じ遠回りでも、持ち物に余裕があれば近い方を通る。
      * 節約の引き金が<b>希少さ</b>であって遠回りの好みではないことの固定。

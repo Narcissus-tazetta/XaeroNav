@@ -273,6 +273,7 @@ bends sharply.
 | `/xaeronav via list` | List the stops and the destination |
 | `/xaeronav via remove <number>` | Remove a stop |
 | `/xaeronav transit` | Switch to the suggested train route (Minecraft Transit Railway, Create Railways Navigator) |
+| `/xaeronav allow` | Go past the "Strict limits" for the current destination only, when the chat asks (same as clicking `[Allow]`) |
 | `/xaeronav clear` | Clear the route |
 | `/xaeronav version` | Print the running build (include this in bug reports) |
 | `/xaeronav debug` | Print the current state for a bug report (versions, dimension, seed, position, destination, route, Xaero hooks, key settings); also copied to the clipboard and written to `latest.log` |
@@ -355,7 +356,7 @@ Other markings:
 | `mountLeaveBehindTicks` | `200` | While riding a horse, camel or car (Create Aeronautics), extra cost (ticks, 20 per second) on routes that get off and leave it behind; detours up to this long stay mounted |
 | `vehicleWidthBlocks` | `0` | Car width in blocks for Create Aeronautics (1 to 7). `0` measures it from the wheels |
 | `fallDamageToleranceEnabled` | `false` | Allow descents that deal fall damage (up to 1/3 of health at search time; with a water bucket, MLG descents are also considered) |
-| `strictLimits` | `false` | Never loosen the limits on bridge length, time underwater, fall damage, risky jumps and carried blocks, even when there is no other way. `false` loosens them only when no route fits and shows the result with warnings; `true` shows no route and says no way exists within the limits |
+| `strictLimits` | `false` | Never loosen the limits on bridge length, time underwater, fall damage, risky jumps and carried blocks, even when there is no other way. `false` loosens them only when no route fits and shows the result with warnings; `true` shows no route, says no way exists within the limits, and asks in your own chat whether to go past them for that destination only |
 | `deepLookAheadEnabled` | `true` | Keep extending the route ahead as far as loaded chunks allow while walking |
 | `costToGoGuideEnabled` | `true` | Guide the detailed search with a cost-to-go estimate. This builds a navigation graph of the loaded area in the background and aims straight at the destination (uses spare CPU cores and up to about 270 MB, or about 150 MB when the Java heap limit is below 2.5 GB); until the graph is ready, the coarse route's estimate is used. `false` falls back to straight-line distance |
 | `routingMode` | `AUTO` | Balance between CPU load and route precision while walking. `AUTO` picks by the number of CPU threads: `QUALITY` with 5 or more, `BALANCED` with 3–4, `LIGHT` with 2 or fewer (the log and the settings tooltip say which). `QUALITY` rebuilds the navigation graph every 8 blocks walked, `BALANCED` every 48 blocks (much less CPU, nearly the same routes), `LIGHT` every 96 blocks on a single thread (least CPU; small detours may increase slightly). The overall way and route reviews are the same in every mode. Also in the settings screen |

@@ -128,8 +128,18 @@ public final class PlannedCellSource implements CellSource {
     }
 
     @Override
+    public boolean backwardVoidBridges() {
+        return source.backwardVoidBridges();
+    }
+
+    @Override
     public boolean strictLimits() {
         return source.strictLimits();
+    }
+
+    @Override
+    public BridgeRuns bridgeRuns() {
+        return source.bridgeRuns();
     }
 
     @Override

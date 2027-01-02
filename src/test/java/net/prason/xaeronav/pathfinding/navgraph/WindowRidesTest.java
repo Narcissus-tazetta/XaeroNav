@@ -86,4 +86,12 @@ class WindowRidesTest {
 
         assertEquals(walking, atStart(field(new WindowRides(LINE, false, LongSets.EMPTY_SET))), 1e-9);
     }
+
+    @Test
+    void railsOutsideTheWindowDoNotCount() {
+        WindowRides rides = new WindowRides(LINE, true, LongSets.EMPTY_SET);
+
+        assertEquals(rides, rides.within(128, 16, 128));
+        assertEquals(WindowRides.NONE, rides.within(128, 1_000, 128));
+    }
 }

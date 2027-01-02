@@ -9,6 +9,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.apache.logging.log4j.LogManager;
@@ -35,6 +36,7 @@ import net.prason.xaeronav.pathfinding.world.CellData;
 import net.prason.xaeronav.pathfinding.world.CellSource;
 import net.prason.xaeronav.pathfinding.world.SearchBounds;
 import net.prason.xaeronav.pathfinding.world.StanceFinder;
+import net.prason.xaeronav.util.BlockDistance;
 import net.prason.xaeronav.util.MonotonicTime;
 import net.prason.xaeronav.util.DaemonThreads;
 
@@ -162,6 +164,15 @@ public final class PathfindingExecutor {
      */
     private static final int LEG_NODE_BUDGET_FACTOR = 3;
 
+    /** {@link #limitsAreTheReason}に、持ち時間が残っていなくても渡す時間。 */
+    private static final long LIMITS_PROBE_MILLIS = 250;
+
+    /** {@link #limitsStopTheAdvance}で、上限を外すと先へ進めると言うのに要る差（ブロック）。 */
+    private static final double LIMITS_PROBE_ADVANCE_BLOCKS = 16.0;
+
+    /** {@link #lookAhead}の予算。ガイドどおりに進める地点は数百で着くので、それを超える地点では諦めて本来の探索を待つ。 */
+    private static final int FIRST_LOOK_MAX_EXPANDED_NODES = 4_000;
+
     /** 最初の探索の取り分。残りは緩和と{@link #retryGreedier}のために空けておく。 */
     private static SearchLimits firstPassLimits(SearchLimits limits) {
         return new SearchLimits(
@@ -207,7 +218,7 @@ public final class PathfindingExecutor {
      *
      * <p>掛かるのは置く動作の側だけで、走行を中断するぶん
      * （{@code ActionCosts#TERRAIN_EDIT_INTERRUPTION_TICKS}）には掛からない。減らしたいのは
-     * <b>使う枚数</b>なので枚数に比例する成分だけを割り増す——{@link #trueCost}が割増を
+     * <b>使う枚数</b>なので枚数に比例する成分だけを割り増す——{@link #atRealPrices}が割増を
      * 差し引いて比べられるのも、全ての設置が同じ額だけ膨らんでいるからこそ。
      */
     private static final double THRIFT_PLACEMENT_COST_SCALE = 2.0;
@@ -292,7 +303,7 @@ public final class PathfindingExecutor {
                     costToGo, (pathfinder, c) -> {
                         pathfinder.windowEdge(edge);
                         return pathfinder.search(resolvedStart, resolvedGoal, c, carried, goalRadius);
-                    }, goalInsideBounds);
+                    }, goalInsideBounds ? null : resolvedGoal);
         });
     }
 
@@ -351,15 +362,20 @@ public final class PathfindingExecutor {
                                                                   boolean costToGoGuideEnabled, int goalRadius,
                                                                   CostToGo prepared) {
         return submitWithDeepFallback(normalView, deepView, start, goal, normalLimits, deepLimits,
-                costToGoGuideEnabled, goalRadius, prepared, null);
+                costToGoGuideEnabled, goalRadius, prepared, null, null);
     }
 
-    /** 窓の縁の帯で終える版（{@link #submit(CellSource, BlockPos, BlockPos, SearchLimits, boolean, int, Carryover, CostToGo, WindowEdge)}）。 */
+    /**
+     * 窓の縁の帯で終える版（{@link #submit(CellSource, BlockPos, BlockPos, SearchLimits, boolean, int, Carryover, CostToGo, WindowEdge)}）。
+     *
+     * @param firstLook 答えが出る前に見せてよい線の受け取り手。要らなければ{@code null}（{@link #lookAhead}）
+     */
     public CompletableFuture<PathResult> submitWithDeepFallback(CellSource normalView, CellSource deepView,
                                                                   BlockPos start, BlockPos goal,
                                                                   SearchLimits normalLimits, SearchLimits deepLimits,
                                                                   boolean costToGoGuideEnabled, int goalRadius,
-                                                                  CostToGo prepared, @Nullable WindowEdge edge) {
+                                                                  CostToGo prepared, @Nullable WindowEdge edge,
+                                                                  @Nullable Consumer<PathResult> firstLook) {
         return submit(cancelled -> {
             BlockPos resolvedStart = StanceFinder.resolveStart(normalView, start);
             BlockPos resolvedGoal = StanceFinder.resolveGoal(normalView, goal);
@@ -376,7 +392,13 @@ public final class PathfindingExecutor {
                         (pathfinder, c) -> {
                             pathfinder.windowEdge(edge);
                             return pathfinder.search(resolvedStart, resolvedGoal, c, Carryover.NONE, goalRadius);
-                        }, false);
+                        }, resolvedGoal);
+            }
+
+            PathResult look = firstLook == null ? null
+                    : lookAhead(normalView, normalLimits, resolvedStart, resolvedGoal, goalRadius, costToGo, cancelled);
+            if (look != null) {
+                firstLook.accept(look);
             }
 
             // 通常予算が先に届いたら、まだ走っている深い方をここで打ち切る。deepExecutor自体は
@@ -403,7 +425,9 @@ public final class PathfindingExecutor {
             // ここではもう終わっているか、残りわずかのはず
             try {
                 PathResult deep = deepFuture.get();
-                return deep.complete() || reachedEdge(deep) ? deep : normal;
+                return deep.complete() || reachedEdge(deep) ? deep
+                        : normal.limitsHeld() && look != null && getsCloser(look, normal, resolvedStart, resolvedGoal) ? look
+                        : normal;
             } catch (ExecutionException | InterruptedException e) {
                 if (e instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
@@ -761,7 +785,7 @@ public final class PathfindingExecutor {
      */
     private static PathResult search(CellSource view, SearchLimits limits, long looseningDeadline,
                                      BooleanSupplier cancelled, CostToGo costToGo, SearchCall run) {
-        return search(view, limits, looseningDeadline, cancelled, costToGo, run, true);
+        return search(view, limits, looseningDeadline, cancelled, costToGo, run, null);
     }
 
     /**
@@ -772,41 +796,53 @@ public final class PathfindingExecutor {
      * <p>それでも梯子を回すと、最初の探索は{@link #FIRST_PASS_PERCENT}しか使えないまま
      * 残りを2回の空振りに使う。返るのは40%の予算で引けた短い部分経路で、
      * <b>末端から継ぎ足す回数がそのぶん増える</b>——繋ぎ目こそが遠回りの出どころなので、
-     * 短い部分経路は質にも効く。ここは満額の予算で1回だけ解く。
+     * 短い部分経路は質にも効く。ここは満額の予算で1回だけ解く。例外は、上限のせいで1手も出せないまま
+     * 舐め尽くしたとき（{@link #loosenToMoveOn}）。
      *
-     * @param goalInsideBounds ゴールが探索範囲の中にあるか（{@link #goalInsideBounds}）
+     * @param goalOutside 探索範囲の外にあるゴール（{@link #goalInsideBounds}）。範囲の中なら{@code null}
      */
     private static PathResult search(CellSource view, SearchLimits limits, long looseningDeadline,
                                      BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
-                                     boolean goalInsideBounds) {
-        if (!goalInsideBounds) {
-            return PathSafetyChecker.annotate(view,
-                    run.search(new AStarPathfinder(view, limits, costToGo), cancelled));
+                                     @Nullable BlockPos goalOutside) {
+        if (goalOutside != null) {
+            AStarPathfinder pathfinder = new AStarPathfinder(view, limits, costToGo);
+            PathResult result = run.search(pathfinder, cancelled);
+            if (result.termination() == PathResult.Termination.EXHAUSTED && capBlocked(pathfinder)) {
+                result = view.strictLimits() ? result.withLimitsHeld()
+                        : loosenToMoveOn(view, limits, looseningDeadline, cancelled, costToGo, run, pathfinder, result);
+            } else if (view.strictLimits() && capBlocked(pathfinder)
+                    && result.termination() != PathResult.Termination.CANCELLED && !reachedEdge(result)
+                    && limitsStopTheAdvance(view, limits, cancelled, costToGo, run, pathfinder, result, goalOutside)) {
+                result = result.withLimitsHeld();
+            }
+            return PathSafetyChecker.annotate(view, result);
         }
         AStarPathfinder pathfinder = new AStarPathfinder(view, firstPassLimits(limits), costToGo);
         PathResult result = run.search(pathfinder, cancelled);
         if (reachedEdge(result)) {
             return PathSafetyChecker.annotate(view, result);
         }
-        boolean capBlocked = pathfinder.bridgeRunCapBlocked() || pathfinder.submergedRunCapBlocked()
-                || pathfinder.fallDamageCapBlocked() || pathfinder.riskyJumpBlocked()
-                || pathfinder.placedBudgetBlocked() || pathfinder.placementBlockedByEmptyInventory();
+        boolean capBlocked = capBlocked(pathfinder);
+        boolean exhausted = result.termination() == PathResult.Termination.EXHAUSTED;
         // 上限の緩和より先に貪欲さを上げる。<b>重みを上げる方が圧倒的に安い</b>——実機ジ・エンドの
         // 島渡りで、緩和の段は毎回フル予算(60万ノード・7秒)を焼くのに対し、重み2.5は19.8万で解ける。
         // 緩和を先に置くと、そこで持ち時間を使い切って再挑戦が一度も走らないまま終わる
         // （実機相当の時間枠4.8秒で実測: 1段目24万＋緩和で使い切り、届かず）。
-        // 上限が本当に原因なら重みを上げても解けないので、その場合だけ下の緩和へ進む
-        if (!result.complete() && result.termination() != PathResult.Termination.CANCELLED) {
+        // 上限が本当に原因なら重みを上げても解けないので、その場合だけ下の緩和へ進む。範囲を舐め尽くした後も同じで、重みは
+        // 調べる順番を変えるだけなので試さない
+        if (!result.complete() && !exhausted && result.termination() != PathResult.Termination.CANCELLED) {
             PathResult greedier = retryGreedier(view, limits, looseningDeadline, cancelled, costToGo, run, result);
             if (greedier.complete() || reachedEdge(greedier)) {
                 return PathSafetyChecker.annotate(view, greedier);
             }
+            exhausted = greedier.termination() == PathResult.Termination.EXHAUSTED;
         }
         if (!result.complete() && result.termination() != PathResult.Termination.CANCELLED && capBlocked
                 && view.strictLimits()) {
-            // 上限は「必要なら緩める希望」ではなく「守る線」だと設定で言われている。緩めれば届くかもしれない
-            // ことだけを結果に残し、届かなかった理由の表示に回す
-            return PathSafetyChecker.annotate(view, result.withLimitsHeld());
+            // 上限は「必要なら緩める希望」ではなく「守る線」だと設定で言われている。上限が理由だったこと
+            // だけを結果に残し、届かなかった理由の表示に回す
+            return PathSafetyChecker.annotate(view, limitsAreTheReason(view, limits, looseningDeadline, cancelled,
+                    costToGo, run, pathfinder, result) ? result.withLimitsHeld() : result);
         }
         if (!result.complete() && result.termination() != PathResult.Termination.CANCELLED && capBlocked) {
             // 上限のせいで捨てた移動がある。詰むよりは長い橋・息継ぎの要る潜水の方がマシ、という
@@ -830,13 +866,13 @@ public final class PathfindingExecutor {
             boolean budgetBlocked = pathfinder.placedBudgetBlocked();
             boolean emptyInventoryBlocked = pathfinder.placementBlockedByEmptyInventory();
             Loosening capsOnly = runStages(view, limits, looseningDeadline, cancelled, costToGo, run,
-                    capStages(view, !view.avoidRiskyJumps(), budgetBlocked, emptyInventoryBlocked));
+                    capStages(view, !view.avoidRiskyJumps(), budgetBlocked, emptyInventoryBlocked), exhausted);
             if (capsOnly.result() != null) {
                 result = capsOnly.result();
             } else if (view.avoidRiskyJumps()
                     && (pathfinder.riskyJumpBlocked() || capsOnly.riskyJumpBlocked())) {
                 Loosening withJumps = runStages(view, limits, looseningDeadline, cancelled, costToGo, run,
-                        capStages(view, true, budgetBlocked, emptyInventoryBlocked));
+                        capStages(view, true, budgetBlocked, emptyInventoryBlocked), exhausted);
                 if (withJumps.result() != null) {
                     result = withJumps.result();
                 }
@@ -846,6 +882,163 @@ public final class PathfindingExecutor {
         }
         return refineQuality(view, limits, looseningDeadline, cancelled, costToGo, run,
                 PathSafetyChecker.annotate(view, result), pathfinder.carriedPlacedBlocks());
+    }
+
+    /**
+     * 上限を外した探索を短く回し、着いた線を渡す。
+     *
+     * <p>上限の内側では渡れない地点の探索は、渡れないと分かるまで予算を焼いてから上限を緩める。ガイドは上限を知らずに
+     * 組んであるので、上限を外した探索なら数百ノードで同じ線に着く（実機のエンドで、最初の線まで0.5〜0.75秒の差）。
+     * 上限の内側の道があるかはまだ分からないので、<b>答えにはしない</b>。厳守する設定では、その線を上限の内側で行ける所まで
+     * に切る（{@link #withinLimits}）。
+     */
+    private static @Nullable PathResult lookAhead(CellSource view, SearchLimits limits, BlockPos start, BlockPos goal, int goalRadius,
+                                  CostToGo costToGo, BooleanSupplier cancelled) {
+        boolean strict = view.strictLimits();
+        SearchLimits brief = new SearchLimits(Math.min(limits.maxExpandedNodes(), FIRST_LOOK_MAX_EXPANDED_NODES),
+                limits.timeLimitMillis(), limits.heuristicWeight());
+        PathResult result = new AStarPathfinder(view, brief, costToGo,
+                new Tolerances(RunCaps.NONE, strict ? view.maxFallDamagePoints() : loosenedFallDamagePoints(view),
+                        !view.avoidRiskyJumps(), 0, !strict))
+                .search(start, goal, cancelled, Carryover.NONE, goalRadius);
+        if (!result.complete()) {
+            return null;
+        }
+        PathResult shown = strict ? withinLimits(view, brief, start, result, costToGo, cancelled) : result;
+        return shown == null ? null : PathSafetyChecker.annotate(view, shown);
+    }
+
+    /**
+     * 上限を外して引いた線{@code unlimited}のうち、上限の内側で行ける所まで。
+     *
+     * <p>切れ目は橋の手前の足場に限る。どこまでが上限の内側かは、その足場へ厳守したまま探索して確かめる（橋の長さの数え方を
+     * ここに写すと、探索の側と食い違う）。手前の足場ほど行きやすいので二分探索で足りる。
+     */
+    private static @Nullable PathResult withinLimits(CellSource view, SearchLimits brief, BlockPos start,
+                                                     PathResult unlimited, CostToGo costToGo,
+                                                     BooleanSupplier cancelled) {
+        List<PathStep> steps = unlimited.steps();
+        List<BlockPos> shores = new ArrayList<>();
+        for (int i = 0; i + 1 < steps.size(); i++) {
+            if (!steps.get(i).bridging() && steps.get(i + 1).bridging()) {
+                shores.add(steps.get(i).pos());
+            }
+        }
+        PathResult best = null;
+        int low = 0;
+        int high = shores.size() - 1;
+        while (low <= high && !cancelled.getAsBoolean()) {
+            int middle = (low + high) >>> 1;
+            PathResult reached = new AStarPathfinder(view, brief, costToGo)
+                    .search(start, shores.get(middle), cancelled, Carryover.NONE, 0);
+            if (reached.complete()) {
+                best = reached;
+                low = middle + 1;
+            } else {
+                high = middle - 1;
+            }
+        }
+        return best == null ? null : new PathResult(best.steps(), PathResult.Termination.NODE_BUDGET,
+                best.expandedNodes(), best.distinctNodes(), true);
+    }
+
+    private static boolean getsCloser(PathResult look, PathResult answer, BlockPos start, BlockPos goal) {
+        return BlockDistance.horizontal(endOf(look, start), goal) < BlockDistance.horizontal(endOf(answer, start), goal);
+    }
+
+    private static BlockPos endOf(PathResult result, BlockPos start) {
+        return result.steps().isEmpty() ? start : result.steps().get(result.steps().size() - 1).pos();
+    }
+
+    /**
+     * ゴールが範囲の外で、上限の内側を舐め尽くしても1手も出せなかったとき、上限を緩めて先へ進む部分経路を探す。
+     *
+     * <p>緩めてもゴールには届かないが、次の足場までは進める。緩めないと、奈落に架けた橋の途中で狙える着地点が無くなった
+     * ときに同じ場所で永久に止まる（実機のエンドで、橋の残りの長さが上限を超え「道が無い」になった）。
+     */
+    private static PathResult loosenToMoveOn(CellSource view, SearchLimits limits, long deadline,
+                                             BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
+                                             AStarPathfinder blocked, PathResult result) {
+        if (!result.steps().isEmpty()) {
+            return result;
+        }
+        boolean budgetBlocked = blocked.placedBudgetBlocked();
+        boolean emptyInventoryBlocked = blocked.placementBlockedByEmptyInventory();
+        List<Tolerances> stages = new ArrayList<>(
+                capStages(view, !view.avoidRiskyJumps(), budgetBlocked, emptyInventoryBlocked));
+        if (view.avoidRiskyJumps()) {
+            stages.addAll(capStages(view, true, budgetBlocked, emptyInventoryBlocked));
+        }
+        for (Tolerances tolerances : stages) {
+            long remainingMillis = deadline - MonotonicTime.millis();
+            if (remainingMillis <= 0 || cancelled.getAsBoolean()) {
+                break;
+            }
+            PathResult attempt = run.search(new AStarPathfinder(view, new SearchLimits(limits.maxExpandedNodes(),
+                    remainingMillis, limits.heuristicWeight()), costToGo, tolerances), cancelled);
+            LOGGER.debug("XaeroNav: loosened the limits to move on ({}, {}, expanded={}, steps={})", tolerances,
+                    attempt.termination(), attempt.expandedNodes(), attempt.steps().size());
+            if (!attempt.steps().isEmpty()) {
+                return attempt;
+            }
+        }
+        return result;
+    }
+
+    /** 設定の上限が、探索の手を1つでも捨てたか。 */
+    private static boolean capBlocked(AStarPathfinder pathfinder) {
+        return pathfinder.bridgeRunCapBlocked() || pathfinder.submergedRunCapBlocked()
+                || pathfinder.fallDamageCapBlocked() || pathfinder.riskyJumpBlocked()
+                || pathfinder.placedBudgetBlocked() || pathfinder.placementBlockedByEmptyInventory();
+    }
+
+    /**
+     * 上限を厳守して届かなかったのは、上限のせいか。
+     *
+     * <p>範囲を舐め尽くしたなら、残るのは上限が捨てた手だけなのでそう言える。予算切れでは言えない——上限は届く探索でも
+     * どこかの手を捨てているので、捨てたことだけを根拠にすると、単に広すぎた探索まで設定のせいにする。緩めれば届くことを
+     * 実際に探して確かめる（<b>見つけた経路は返さない</b>）。
+     */
+    private static boolean limitsAreTheReason(CellSource view, SearchLimits limits, long deadline,
+                                              BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
+                                              AStarPathfinder blocked, PathResult result) {
+        if (result.termination() == PathResult.Termination.EXHAUSTED) {
+            return true;
+        }
+        // 最初の探索と貪欲さを上げた再挑戦が持ち時間を使い切るのは、まさに上限が道を塞いでいる地点でよく起きる。ガイドどおりに
+        // 進めるなら数百ノードで着くので、残りが無くても短い時間だけは確かめる。途中までの線があるときは、それを遅らせないよう短く済ませる
+        long probeMillis = result.steps().isEmpty()
+                ? Math.max(LIMITS_PROBE_MILLIS, deadline - MonotonicTime.millis()) : LIMITS_PROBE_MILLIS;
+        return probeWithoutLimits(view, limits, probeMillis, cancelled, costToGo, run, blocked).complete();
+    }
+
+    /**
+     * 範囲の外のゴールへ近づけないのは、上限のせいか。
+     *
+     * <p>届くかどうかでは確かめられないので、上限を外した短い探索が、厳守した探索より先の足場まで行けるかで見る。部分経路は
+     * 架けかけの橋を岸まで戻してから返るので、先に足場が無い奈落では進んだことにならない。
+     */
+    private static boolean limitsStopTheAdvance(CellSource view, SearchLimits limits, BooleanSupplier cancelled,
+                                                CostToGo costToGo, SearchCall run, AStarPathfinder blocked,
+                                                PathResult result, BlockPos goal) {
+        PathResult probed = probeWithoutLimits(view, limits, LIMITS_PROBE_MILLIS, cancelled, costToGo, run, blocked);
+        if (probed.steps().isEmpty()) {
+            return false;
+        }
+        BlockPos held = result.steps().isEmpty() ? probed.steps().get(0).pos()
+                : result.steps().get(result.steps().size() - 1).pos();
+        BlockPos beyond = probed.steps().get(probed.steps().size() - 1).pos();
+        return BlockDistance.horizontal(beyond, goal) <= BlockDistance.horizontal(held, goal) - LIMITS_PROBE_ADVANCE_BLOCKS;
+    }
+
+    /** 上限を全部外して短く探す。緩める段を順に試すと、途中の段が予算を使い切ったところで終わる。 */
+    private static PathResult probeWithoutLimits(CellSource view, SearchLimits limits, long millis,
+                                                 BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
+                                                 AStarPathfinder blocked) {
+        Tolerances noLimits = new Tolerances(RunCaps.NONE, loosenedFallDamagePoints(view), true, 0,
+                blocked.placementBlockedByEmptyInventory());
+        SearchLimits probe = new SearchLimits(limits.maxExpandedNodes(), millis, limits.heuristicWeight());
+        return run.search(new AStarPathfinder(view, probe, costToGo, noLimits), cancelled);
     }
 
     /**
@@ -889,7 +1082,8 @@ public final class PathfindingExecutor {
             }
             SearchLimits greedy = new SearchLimits(limits.maxExpandedNodes(), remainingMillis, weight);
             PathResult attempt = run.search(new AStarPathfinder(view, greedy, costToGo), cancelled);
-            if (attempt.complete() || reachedEdge(attempt)) {
+            // 舐め尽くしたなら、さらに重みを上げても同じ範囲を調べ直すだけ
+            if (attempt.complete() || reachedEdge(attempt) || attempt.termination() == PathResult.Termination.EXHAUSTED) {
                 return attempt;
             }
         }
@@ -931,7 +1125,7 @@ public final class PathfindingExecutor {
      *
      * <p>採るのは<b>設置が減って、本来の値段での総コストが{@link #THRIFT_MAX_COST_INCREASE}以内の
      * 悪化に収まるとき</b>だけ。値段を割り増して解いた以上、そのままの総コストで比べると必ず
-     * 「改善した」ことになってしまうので、割増ぶんを差し引いてから比べる（{@link #trueCost}）。
+     * 「改善した」ことになってしまうので、割増ぶんを差し引いてから比べる（{@link #atRealPrices}）。
      *
      * <h4>共通</h4>
      *
@@ -965,15 +1159,14 @@ public final class PathfindingExecutor {
         double scale = thrift ? THRIFT_PLACEMENT_COST_SCALE : 1.0;
         SearchLimits refined = new SearchLimits(limits.maxExpandedNodes(), remainingMillis,
                 lowerWeight ? REFINE_HEURISTIC_WEIGHT : limits.heuristicWeight());
-        PathResult attempt = PathSafetyChecker.annotate(view,
+        PathResult attempt = atRealPrices(PathSafetyChecker.annotate(view,
                 run.search(new AStarPathfinder(view, refined, costToGo,
-                        Tolerances.of(view), scale), cancelled));
+                        Tolerances.of(view), scale), cancelled)), scale);
         if (!attempt.complete()) {
             return result;
         }
-        // 元の経路は割増していないので、その総コストがそのまま本来の値段
         double before = totalCost(result);
-        double after = trueCost(attempt, scale);
+        double after = totalCost(attempt);
         // 「安くなった」か「同じくらいの値段で設置が減った」なら採る。後者を許すのが節約の本体で、
         // 買値の上限が THRIFT_MAX_COST_INCREASE（節約を狙っていない引き直しでは0＝従来どおり）
         boolean worthIt = after < before || placements(attempt) < placements(result);
@@ -1002,8 +1195,9 @@ public final class PathfindingExecutor {
     }
 
     /**
-     * 割り増した設置の値段を元に戻した総コスト。<b>2つの経路を同じ値段で比べるためのもの</b>で、
-     * 割増したまま比べると「割増した方の探索が割増した目的関数で勝つ」だけの比較になる。
+     * 割り増した設置の値段を元に戻した経路。<b>2つの経路を同じ値段で比べるためのもの</b>で、
+     * 割増したまま比べると「割増した方の探索が割増した目的関数で勝つ」だけの比較になる。採った経路の値段は
+     * 到着予想・遠回りの見直し・繋ぎ目の直しも読むので、返すのも戻した方。
      *
      * <p>水中で置いた足場だけは差し引きが僅かに足りない（{@code relax}が
      * {@code SUBMERGED_TRAVEL_PENALTY}を辺コスト全体に掛けるため）。<b>ずれる向きは安全側</b>
@@ -1011,9 +1205,18 @@ public final class PathfindingExecutor {
      *
      * @param placementScale その経路を求めた探索が使っていた設置の値段の倍率。1.0なら素通し
      */
-    private static double trueCost(PathResult result, double placementScale) {
-        return totalCost(result)
-                - (placementScale - 1.0) * ActionCosts.PLACE_BLOCK_AIM_TICKS * placements(result);
+    private static PathResult atRealPrices(PathResult result, double placementScale) {
+        if (placementScale == 1.0) {
+            return result;
+        }
+        double markup = (placementScale - 1.0) * ActionCosts.PLACE_BLOCK_AIM_TICKS;
+        List<PathStep> steps = new ArrayList<>(result.steps().size());
+        for (PathStep step : result.steps()) {
+            steps.add(step.bridging() ? new PathStep(step.pos(), step.movement(), step.cost() - markup,
+                    step.bodyCells(), step.digCells(), step.risk(), step.placedBlockPos()) : step);
+        }
+        return new PathResult(steps, result.termination(), result.expandedNodes(), result.distinctNodes(),
+                result.limitsHeld());
     }
 
     private static double totalCost(PathResult result) {
@@ -1029,12 +1232,16 @@ public final class PathfindingExecutor {
      *
      * <p>{@code riskyJumpBlocked}には、この群のどこかで「危険な跳躍を理由に手を捨てた」ことが
      * 立つ。呼び出し側はそれを見て次の群（跳躍を開ける段）を作るか決める。
+     *
+     * @param limitsProven 上限の内側を舐め尽くして届かなかったか。届かない理由が上限だと決まっているので、途中の段が予算切れで
+     *                     終わっても、上限を全部外した最後の段は試す。決まっていないときに試すと、上限の内側に道が残っている
+     *                     のに長い橋を選ぶ
      */
     private static Loosening runStages(CellSource view, SearchLimits limits, long looseningDeadline,
                                        BooleanSupplier cancelled, CostToGo costToGo, SearchCall run,
-                                       List<Tolerances> stages) {
+                                       List<Tolerances> stages, boolean limitsProven) {
         boolean riskyJumpBlocked = false;
-        for (Tolerances tolerances : stages) {
+        for (int i = 0; i < stages.size(); i++) {
             long remainingMillis = looseningDeadline - MonotonicTime.millis();
             if (remainingMillis <= 0) {
                 // 上限は疑われた（capBlocked）が、緩和を試し切る前に持ち時間が尽きた。上限ではなく
@@ -1047,15 +1254,17 @@ public final class PathfindingExecutor {
             }
             SearchLimits stageLimits = new SearchLimits(limits.maxExpandedNodes(), remainingMillis,
                     limits.heuristicWeight());
-            AStarPathfinder stage = new AStarPathfinder(view, stageLimits, costToGo, tolerances);
+            AStarPathfinder stage = new AStarPathfinder(view, stageLimits, costToGo, stages.get(i));
             PathResult attempt = run.search(stage, cancelled);
             // 窓の縁まで解き切れたなら、それ以上緩めずに縁から先を次の窓に任せる
             if (attempt.complete() || reachedEdge(attempt)) {
                 return new Loosening(attempt, riskyJumpBlocked);
             }
             riskyJumpBlocked |= stage.riskyJumpBlocked();
-            // EXHAUSTED以外（予算切れ・キャンセル）は、更に緩めても同じ壁に当たるだけ
-            if (attempt.termination() != PathResult.Termination.EXHAUSTED) {
+            if (attempt.termination() == PathResult.Termination.NODE_BUDGET && limitsProven) {
+                i = Math.max(i, stages.size() - 2);
+            } else if (attempt.termination() != PathResult.Termination.EXHAUSTED) {
+                // 上限の内側を調べ切れていないので、更に緩めても同じ予算切れに当たるだけ
                 break;
             }
         }

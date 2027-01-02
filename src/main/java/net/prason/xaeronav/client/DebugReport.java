@@ -169,7 +169,9 @@ final class DebugReport {
         XaeroNavConfig config = XaeroNavConfig.INSTANCE;
         return "config: digging=" + config.diggingEnabled() + ", bridging=" + config.bridgingEnabled()
                 + ", lavaBridging=" + config.movementOptions().lavaBridgingEnabled()
-                + ", strictLimits=" + config.strictLimits() + ", maxExpandedNodes=" + config.maxExpandedNodes()
+                + ", strictLimits=" + config.strictLimits()
+                + (PathfindingState.INSTANCE.limitsWaived() ? " (allowed for this destination)" : "")
+                + ", maxExpandedNodes=" + config.maxExpandedNodes()
                 + ", searchMargin=" + config.searchHorizontalMargin() + ", flightRouting=" + config.flightRoutingEnabled();
     }
 
